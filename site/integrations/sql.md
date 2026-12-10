@@ -3,9 +3,9 @@
 <p class="lead"><code>github.com/DhimasYulian/snorql/sql</code> converts a validated <code>*snorql.Query</code> into SQL text and bound arguments for PostgreSQL, MySQL or SQLite. It imports only the standard library and Snorql.</p>
 
 ```go
-import hsql "github.com/DhimasYulian/snorql/sql"
+import sq "github.com/DhimasYulian/snorql/sql"
 
-b := hsql.Builder{Dialect: hsql.Postgres, Table: "public.articles"}
+b := sq.Builder{Dialect: sq.Postgres, Table: "public.articles"}
 
 stmt, err := b.Select(schema, q)   // SELECT ... WHERE ... ORDER BY ... LIMIT ...
 rows, err := db.QueryContext(ctx, stmt.SQL, stmt.Args...)
@@ -18,10 +18,10 @@ parts, err := b.Parts(schema, q)   // individual clauses, to compose your own st
 
 | Field | Meaning |
 | --- | --- |
-| `Dialect` | `hsql.Postgres`, `hsql.MySQL` or `hsql.SQLite`. Required. |
+| `Dialect` | `sq.Postgres`, `sq.MySQL` or `sq.SQLite`. Required. |
 | `Table` | Table name, optionally schema-qualified. Required for `Select` and `Count`. |
-| `Column` | Maps a Snorql field name to a column. Default `hsql.SnakeCase` (`publishedAt` becomes `published_at`). |
-| `IgnorePopulate` | Skip populate instead of returning `ErrUnsupported`. |
+| `Column` | Maps a Snorql field name to a column. Default `sq.SnakeCase` (`publishedAt` becomes `published_at`). |
+| `IgnorePopulate` | Skip populate instead of returning `ErrUnsupported`. The [`Loader`](#populate) sets it for the root query. |
 
 ## What each dialect produces
 
@@ -97,17 +97,59 @@ parts, err := b.Parts(schema, q)
 These return `ErrUnsupported`:
 
 - **Filtering or sorting through a relation** (`filters[author][name]...`) needs a `JOIN`. Use `Parts` with your own join, or an ORM adapter.
-- **Populate.** One statement cannot express it. Set `IgnorePopulate` and load relations yourself:
+- **Populate in a single statement.** One statement cannot express it, so `Select` fails with `ErrUnsupported` (or skips populate when `IgnorePopulate` is set). Use the [`Loader`](#populate) below.
+
+## Populate
+
+A `Loader` runs the extra statements populate needs: **one per relation per level**, however many parent rows there are, never one per row. Joining `articles` to `authors` would duplicate rows and cannot build nested objects, so each relation is a separate, schema-validated `SELECT ... WHERE key IN (...)`.
+
+A `Schema` knows a relation exists but not which columns join it, so register a `Link` for each one, keyed by schema name and relation name:
 
 ```go
-for _, p := range snorql.ResolvePopulates(schema, q) {
-    rel, _ := schema.Relation(p.Relation)
-    sub := snorql.PopulateQuery(p)
-    stmt, err := hsql.Builder{Dialect: d, Table: "authors"}.Select(rel.Target, sub)
-    // add your own "WHERE author_id IN (...)" via Parts if needed
+l := sq.Loader{
+    Builder: sq.Builder{Dialect: sq.Postgres, Table: "articles"},
+    Links: map[sq.RelationRef]sq.Link{
+        {Schema: "article", Relation: "author"}:   {Kind: sq.BelongsTo, Table: "authors",  LocalKey: "author_id", RelatedKey: "id"},
+        {Schema: "article", Relation: "comments"}: {Kind: sq.HasMany,   Table: "comments", LocalKey: "id",        RelatedKey: "article_id"},
+        {Schema: "article", Relation: "tags"}: {
+            Kind: sq.ManyToMany, Table: "tags", LocalKey: "id", RelatedKey: "id",
+            JoinTable: "article_tags", JoinLocalKey: "article_id", JoinRelatedKey: "tag_id",
+        },
+        {Schema: "author", Relation: "profile"}: {Kind: sq.HasOne, Table: "profiles", LocalKey: "id", RelatedKey: "author_id"},
+    },
 }
+
+rows, err := l.Find(ctx, db, schema, q) // root query + populate
 ```
+
+`db` is anything with `QueryContext` returning `*sql.Rows`: `*sql.DB`, `*sql.Tx` or `*sql.Conn`. If you run the root statement yourself (for example with `IgnorePopulate` and your own joins or tenant filter), call `l.Populate(ctx, db, schema, q, rows)` on the rows you scanned into `[]map[string]any`.
+
+| Kind | Key on the owner | Key on the related table | Result |
+| --- | --- | --- | --- |
+| `BelongsTo` | `LocalKey` (`author_id`) | `RelatedKey` (`id`) | object, or `null` |
+| `HasOne` | `LocalKey` (`id`) | `RelatedKey` (`author_id`) | object, or `null` |
+| `HasMany` | `LocalKey` (`id`) | `RelatedKey` (`article_id`) | array, `[]` when empty |
+| `ManyToMany` | `LocalKey` (`id`) | `RelatedKey` (`id`), through `JoinTable` | array, `[]` when empty |
+
+All `Link` names are **column names**, quoted like every other identifier. Rows are maps keyed by column name, and `[]byte` values are returned as strings.
+
+What the loader guarantees:
+
+- Each populated relation's `fields`, `filters`, `sort` and nested `populate` are validated against **that relation's own schema**, through the same `Builder.Parts` code as the root query. The `maxDepth` of each relation is enforced.
+- The whole populate tree is validated **before any statement runs**. A relation with no `Link`, an invalid `Link`, or an unknown relation fails with `ErrConfig` or `ErrInvalid` even when the tables are empty.
+- Join keys are **bound** in `IN (...)` lists of at most `BatchSize` keys (default 500). `NULL` keys match nothing.
+- Each relation loads at most `MaxRows` rows (default 1000) per level; more fails with `ErrLimit` instead of filling memory. The root query of `Find` is limited by the query's own pagination.
+- Join columns the client did not select (the `fields` list) are fetched anyway and **removed again**, so they never leak into the response.
+- `populate=*` expands to the relations that are not `Hidden`, and each of them needs a `Link`.
+
+Things to know:
+
+- Related rows are shared: two articles with the same author point at the same `map`. Copy it before mutating one of them.
+- A `ManyToMany` with a `sort` that needs more keys than `BatchSize` returns `ErrUnsupported`, because ordering across separate batches would be wrong. Raise `BatchSize`.
+- Key types must agree after normalisation (integers compare as `int64`, `[]byte` as `string`). A text key never matches an integer key.
+- A populated relation is stored under its relation name. If the parent row already has a column of that name, the loader fails with `ErrConfig` rather than overwrite it.
+- A grouped query (`groupBy`, `agg`) cannot be populated.
 
 ## Errors
 
-`ErrInvalid` (the query does not match the schema), `ErrUnsupported`, and `ErrConfig` (a bad `Builder`). Test them with `errors.Is`.
+`ErrInvalid` (the query does not match the schema), `ErrUnsupported`, `ErrConfig` (a bad `Builder`, `Loader` or `Link`) and `ErrLimit` (a populate matched more than `MaxRows`). Test them with `errors.Is`.

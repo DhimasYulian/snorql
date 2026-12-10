@@ -273,9 +273,9 @@ The optional, dependency-free `snorql/sql` package turns a validated `Query` int
 a statement plus bound arguments for PostgreSQL, MySQL or SQLite:
 
 ```go
-import hsql "github.com/DhimasYulian/snorql/sql"
+import sq "github.com/DhimasYulian/snorql/sql"
 
-b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+b := sq.Builder{Dialect: sq.Postgres, Table: "articles"}
 stmt, err := b.Select(schema, q)
 rows, err := db.QueryContext(ctx, stmt.SQL, stmt.Args...)
 ```

@@ -331,7 +331,7 @@ Snorql validates populate and expands the wildcard. Loading the related rows is 
 | --- | --- |
 | [snorql-gorm](/integrations/gorm) | `Preload`, with per-relation fields, filters, sort and depth |
 | [snorql-mongo](/integrations/mongo) | `$lookup` stages in `Pipeline` (results are always arrays) |
-| [SQL builder](/integrations/sql) | Not expressible in one statement. Set `IgnorePopulate` and load relations yourself. |
+| [SQL builder](/integrations/sql#populate) | Not one statement. `sql.Loader` runs one `SELECT ... WHERE key IN (...)` per relation and stitches the rows together. |
 
 Writing your own loader? Two helpers do the bookkeeping:
 

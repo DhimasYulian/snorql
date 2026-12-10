@@ -46,7 +46,7 @@ Full docs for lookups: https://dhimasyulian.github.io/snorql/llms-full.txt (inde
 6. **Run the query** with an adapter:
    - `database/sql`:
      ```go
-     b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+     b := sq.Builder{Dialect: sq.Postgres, Table: "articles"}
      stmt, err := b.Select(schema, q) // error here = 500, the query already passed validation
      rows, err := db.QueryContext(ctx, stmt.SQL, stmt.Args...)
      ```
@@ -82,7 +82,7 @@ Operators: `$eq $ne $gt $gte $lt $lte $in $notIn $between $contains $containsi $
 - Omitted `limit` becomes `DefaultLimit` (never unbounded). `limit` must be 1..`MaxLimit` (max 1000); `start` is capped by `MaxStart`.
 - Grouped queries: `fields` and `sort` must be `groupBy` fields; `agg` `sum`/`avg` fields must be `Aggregatable`, `groupBy` fields `Groupable`. Aliases match `[A-Za-z_][A-Za-z0-9_]{0,62}`.
 - Nested populate rejected with `ErrNestingTooDeep`: raise `maxDepth` on the **inner** relation. `snorql.Hidden()` keeps a relation out of `populate=*`.
-- The SQL builder has no populate: set `IgnorePopulate: true` and load relations yourself.
+- `Builder.Select` rejects populate. Use `sql.Loader` with a `Link` per relation (`Find` or `Populate`); it runs one validated `IN (...)` statement per relation, not one per row.
 - GORM and the SQL builder cannot filter or sort through a relation path; use `populate[rel][filters]` (GORM) instead. Adapters fail closed, so these show up as errors, not as silently wider results.
 - Never make password hashes or internal columns `Selectable`. Do not make tenant/owner columns `Filterable` unless clients should pick them. `$containsi`, `$contains`, `$endsWith` cannot use a plain index.
 - Without `snorql.Strict()`, unknown top-level parameters are silently ignored in query strings.

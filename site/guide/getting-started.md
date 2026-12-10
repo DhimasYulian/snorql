@@ -87,9 +87,9 @@ Pick the integration that matches your data layer. All of them receive the same 
 <Tab label="database/sql">
 
 ```go
-import hsql "github.com/DhimasYulian/snorql/sql"
+import sq "github.com/DhimasYulian/snorql/sql"
 
-b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+b := sq.Builder{Dialect: sq.Postgres, Table: "articles"}
 stmt, err := b.Select(schema, q)
 if err != nil { /* 500: the query passed snorql but cannot be built */ }
 
@@ -140,7 +140,7 @@ import (
     "net/http"
 
     "github.com/DhimasYulian/snorql"
-    hsql "github.com/DhimasYulian/snorql/sql"
+    sq "github.com/DhimasYulian/snorql/sql"
 )
 
 func main() {
@@ -156,7 +156,7 @@ func main() {
     }
 
     var db *sql.DB // open your database here
-    b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+    b := sq.Builder{Dialect: sq.Postgres, Table: "articles"}
 
     list := func(w http.ResponseWriter, r *http.Request) {
         q, err := snorql.ParseRequest(r, schema, snorql.Strict())

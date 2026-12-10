@@ -404,7 +404,7 @@ function addSort() {
           <p v-if="sqlOut.error" class="pg-schema-error">{{ sqlOut.error }}</p>
           <div v-else-if="sqlHtml" v-html="sqlHtml"></div>
           <pre v-else>{{ sqlOut.text }}</pre>
-          <p class="pg-note">Populate is not part of this statement: one SQL query cannot express it. Use an ORM adapter or load relations separately.</p>
+          <p class="pg-note">Populate is not part of this statement: one SQL query cannot express it. <code>sql.Loader</code> runs it as one extra query per relation (<a :href="withBase('/integrations/sql#populate')">see how</a>), or use an ORM adapter.</p>
         </div>
       </div>
     </div>

@@ -42,7 +42,31 @@
 // # Not supported
 //
 // Filters or sorts across a relation path (author.name) need a JOIN and
-// return [ErrUnsupported]. Populate cannot be expressed as one statement; set
-// [Builder.IgnorePopulate] and build one statement per relation yourself using
-// [snorql.ResolvePopulates] and [snorql.PopulateQuery], or use the GORM adapter.
+// return [ErrUnsupported].
+//
+// Populate cannot be expressed as one statement, so [Builder] returns
+// [ErrUnsupported] for it (or skips it with [Builder.IgnorePopulate]); use
+// [Loader] to run it.
+//
+// # Populate
+//
+// A [Loader] runs the extra statements populate needs: one per relation per
+// level, never one per row. The application registers a [Link] per relation
+// (which columns join it), because a [snorql.Schema] knows a relation exists
+// but not how it is stored:
+//
+//	l := sql.Loader{
+//		Builder: sql.Builder{Dialect: sql.Postgres, Table: "articles"},
+//		Links: map[sql.RelationRef]sql.Link{
+//			{Schema: "article", Relation: "author"}: {
+//				Kind: sql.BelongsTo, Table: "authors", LocalKey: "author_id", RelatedKey: "id",
+//			},
+//		},
+//	}
+//	rows, err := l.Find(ctx, db, schema, q) // maps keyed by column name
+//
+// Each related statement is built by [Builder.Parts] against the related
+// schema, so its fields, filters and sorts are validated there, and its keys are
+// bound like any other value. A relation without a [Link] fails with
+// [ErrConfig].
 package sql

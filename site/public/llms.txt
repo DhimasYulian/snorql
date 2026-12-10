@@ -10,7 +10,7 @@ Snorql validates the shape of a query. It does not do authorization: row-level r
 
 ## Rules to get right when writing code with Snorql
 
-- Module paths: core `github.com/DhimasYulian/snorql`; SQL builder `github.com/DhimasYulian/snorql/sql` (same module, import as `hsql`); GORM adapter `github.com/DhimasYulian/snorql-gorm` (package `snorqlgorm`); Mongo adapter `github.com/DhimasYulian/snorql-mongo` (package `snorqlmongo`, mongo-driver v2).
+- Module paths: core `github.com/DhimasYulian/snorql`; SQL builder `github.com/DhimasYulian/snorql/sql` (same module, import as `sq`); GORM adapter `github.com/DhimasYulian/snorql-gorm` (package `snorqlgorm`); Mongo adapter `github.com/DhimasYulian/snorql-mongo` (package `snorqlmongo`, mongo-driver v2).
 - Build the `Schema` once at startup and share it. It is immutable and safe for concurrent use. `Build()` returns every builder mistake joined; check its error.
 - Each capability is declared separately: `Filterable` (with a type and operators), `Sortable`, `Selectable`, `Groupable`, `Aggregatable`. Filterable does not imply sortable or selectable.
 - Field types: `TypeString`, `TypeInt` (int64, use for ids and counters), `TypeNumber` (float64), `TypeBool`, `TypeDate` (RFC 3339). Pattern operators (`$contains`, `$containsi`, `$startsWith(i)`, `$endsWith(i)`) are string-only; booleans allow only `$eq $ne $null $notNull`. Violations fail at `Build()` with `ErrOperatorTypeMismatch`.
@@ -24,7 +24,7 @@ Snorql validates the shape of a query. It does not do authorization: row-level r
 - `snorql.ParseRequest` reads the URL for GET/HEAD and the body for QUERY/POST (JSON or `application/x-www-form-urlencoded`). Map errors to HTTP status with `snorql.HTTPStatus(r.Method, err)`; set `Accept-Query: snorql.AcceptQuery` on responses.
 - Errors: `errors.As(err, &*snorql.Error)` gives `Kind`, `Path`, `Field`, `Operator`, `Message`; `errors.Is(err, snorql.ErrUnknownField)` etc. work. Parse/build errors stop at the first problem; validation errors are collected with `errors.Join`.
 - Relations: `Relation(name, targetSchema, maxDepth, opts...)`; each relation is validated against its own schema. `snorql.Hidden()` keeps a relation out of `populate=*`. If a nested populate fails with `ErrNestingTooDeep`, raise the maxDepth of the inner relation.
-- SQL builder: `hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}`; `Select`, `Count`, `Parts`. Values are bound, identifiers quoted. No populate support: set `IgnorePopulate` and load relations yourself. Column names default to `hsql.SnakeCase` of the field name.
+- SQL builder: `sq.Builder{Dialect: sq.Postgres, Table: "articles"}`; `Select`, `Count`, `Parts`. Values are bound, identifiers quoted. `Select` rejects populate; `sq.Loader` (with a `Link` per relation: BelongsTo, HasOne, HasMany, ManyToMany) runs one `IN (...)` statement per relation via `Find` or `Populate`. Column names default to `sq.SnakeCase` of the field name.
 - GORM: `db.Model(&T{}).Scopes(snorqlgorm.Scopes(schema, q)).Find(&rows)`. Filtering or sorting through a relation path is unsupported (filter inside `populate[rel][filters]` instead); failures surface on `db.Error`.
 - Mongo: `snorqlmongo.Filter` + `snorqlmongo.FindOptions` for finds; `snorqlmongo.Pipeline` or `PipelineFacet` for group, aggregate and populate (`$lookup`). `FindOptions` returns `snorqlmongo.ErrUnsupported` for grouped, aggregated or populated queries.
 - Adapters fail closed: anything they cannot translate is an error, never silently dropped.

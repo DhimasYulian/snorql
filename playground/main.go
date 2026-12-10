@@ -16,7 +16,7 @@ import (
 	"syscall/js"
 
 	"github.com/DhimasYulian/snorql"
-	hsql "github.com/DhimasYulian/snorql/sql"
+	sq "github.com/DhimasYulian/snorql/sql"
 )
 
 const (
@@ -264,8 +264,8 @@ func run(mode, input, schemaText string) map[string]any {
 
 	table := strings.TrimSuffix(spec.Name, "s") + "s"
 	sqls := map[string]any{}
-	for name, d := range map[string]hsql.Dialect{"postgres": hsql.Postgres, "mysql": hsql.MySQL, "sqlite": hsql.SQLite} {
-		st, err := hsql.Builder{Dialect: d, Table: table, IgnorePopulate: true}.Select(s, q)
+	for name, d := range map[string]sq.Dialect{"postgres": sq.Postgres, "mysql": sq.MySQL, "sqlite": sq.SQLite} {
+		st, err := sq.Builder{Dialect: d, Table: table, IgnorePopulate: true}.Select(s, q)
 		if err != nil {
 			sqls[name] = map[string]any{"error": err.Error()}
 			continue

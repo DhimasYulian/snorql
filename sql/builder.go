@@ -38,7 +38,8 @@ type Builder struct {
 	Column func(field string) string
 
 	// IgnorePopulate skips populate/populate=* instead of failing with
-	// [ErrUnsupported], for callers that load relations themselves.
+	// [ErrUnsupported], for callers that load relations themselves, typically
+	// with a [Loader].
 	IgnorePopulate bool
 }
 
@@ -110,7 +111,7 @@ func (b Builder) Parts(root *snorql.Schema, q *snorql.Query) (*Parts, error) {
 	}
 
 	if (len(q.Populates) > 0 || q.PopulateAll) && !b.IgnorePopulate {
-		return nil, fmt.Errorf("%w: populate needs one statement per relation; set IgnorePopulate and use snorql.ResolvePopulates", ErrUnsupported)
+		return nil, fmt.Errorf("%w: populate needs one statement per relation; use sql.Loader, or set IgnorePopulate and load relations yourself", ErrUnsupported)
 	}
 
 	w := &writer{b: b, root: root}
@@ -158,11 +159,17 @@ func (b Builder) Select(root *snorql.Schema, q *snorql.Query) (*Statement, error
 		return nil, err
 	}
 
+	return &Statement{SQL: b.render(b.Table, p), Args: p.Args}, nil
+}
+
+// render assembles a SELECT statement from already-translated clauses. Every
+// identifier in p is already quoted; table is quoted here.
+func (b Builder) render(table string, p *Parts) string {
 	var sb strings.Builder
 	sb.WriteString("SELECT ")
 	sb.WriteString(strings.Join(p.Columns, ", "))
 	sb.WriteString(" FROM ")
-	sb.WriteString(b.Dialect.QuoteTable(b.Table))
+	sb.WriteString(b.Dialect.QuoteTable(table))
 
 	if p.Where != "" {
 		sb.WriteString(" WHERE ")
@@ -185,7 +192,7 @@ func (b Builder) Select(root *snorql.Schema, q *snorql.Query) (*Statement, error
 		sb.WriteString(strconv.Itoa(*p.Offset))
 	}
 
-	return &Statement{SQL: sb.String(), Args: p.Args}, nil
+	return sb.String()
 }
 
 // Count builds a statement returning the exact number of rows (or groups,
@@ -241,10 +248,7 @@ func (b Builder) selectList(root *snorql.Schema, q *snorql.Query) (cols, groupBy
 			return []string{"*"}, nil, nil
 		}
 		cols, err = b.quoteAll(q.Fields)
-		if err != nil {
-			return nil, nil, err
-		}
-		return cols, nil, nil
+		return cols, nil, err
 	}
 
 	for _, g := range q.GroupBy {

@@ -4,9 +4,9 @@
 text and bound arguments. It imports only the standard library and Snorql.
 
 ```go
-import hsql "github.com/DhimasYulian/snorql/sql"
+import sq "github.com/DhimasYulian/snorql/sql"
 
-b := hsql.Builder{Dialect: hsql.Postgres, Table: "public.articles"}
+b := sq.Builder{Dialect: sq.Postgres, Table: "public.articles"}
 
 stmt, err := b.Select(schema, q)            // SELECT ... WHERE ... ORDER BY ... LIMIT ...
 rows, err := db.QueryContext(ctx, stmt.SQL, stmt.Args...)
@@ -21,7 +21,7 @@ parts, err := b.Parts(schema, q)            // individual clauses, to compose yo
 | ----- | ------- |
 | `Dialect` | `Postgres`, `MySQL` or `SQLite` (required). |
 | `Table` | Table name, optionally schema-qualified. Required for `Select`/`Count`. |
-| `Column` | Maps a Snorql field to a column. Default `hsql.SnakeCase` (`createdAt` → `created_at`). |
+| `Column` | Maps a Snorql field to a column. Default `sq.SnakeCase` (`createdAt` → `created_at`). |
 | `IgnorePopulate` | Skip populate instead of returning `ErrUnsupported`. |
 
 ## What each dialect produces
@@ -69,7 +69,7 @@ is not portable: MySQL reads `'\'` as an unterminated string).
 for _, p := range snorql.ResolvePopulates(schema, q) {
     rel, _ := schema.Relation(p.Relation)
     sub := snorql.PopulateQuery(p)
-    stmt, err := hsql.Builder{Dialect: d, Table: "authors"}.Select(rel.Target, sub)
+    stmt, err := sq.Builder{Dialect: d, Table: "authors"}.Select(rel.Target, sub)
     // add your own "WHERE author_id IN (...)" via Parts if needed
 }
 ```

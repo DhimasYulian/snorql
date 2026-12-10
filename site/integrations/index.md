@@ -9,7 +9,7 @@
 | Filters | yes | yes | yes |
 | Sort, fields, pagination | yes | yes | yes |
 | Group and aggregate | yes | yes | yes, via `Pipeline` |
-| Populate | no (`IgnorePopulate` and load yourself) | yes, `Preload` | yes, `$lookup` |
+| Populate | yes, `Loader` (one statement per relation) | yes, `Preload` | yes, `$lookup` |
 | Filter or sort through a relation | no | no, filter inside `populate` | no |
 | Fails on anything it cannot translate | yes | yes | yes |
 

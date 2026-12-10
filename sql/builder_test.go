@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/DhimasYulian/snorql"
-	hsql "github.com/DhimasYulian/snorql/sql"
+	sq "github.com/DhimasYulian/snorql/sql"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,81 +46,81 @@ func TestSelect(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		query string
-		d     hsql.Dialect
+		d     sq.Dialect
 		sql   string
 		args  []any
 	}{
 		{
-			name: "defaults to schema limit", query: "", d: hsql.Postgres,
+			name: "defaults to schema limit", query: "", d: sq.Postgres,
 			sql: `SELECT * FROM "articles" LIMIT 20`,
 		},
 		{
-			name: "postgres full", d: hsql.Postgres,
+			name: "postgres full", d: sq.Postgres,
 			query: "filters[title][$containsi]=go&filters[views][$gt]=10&sort[0]=createdAt:desc&fields[0]=title&pagination[start]=40&pagination[limit]=20",
 			sql:   `SELECT "title" FROM "articles" WHERE ("title" ILIKE $1 ESCAPE '!' AND "views" > $2) ORDER BY "created_at" DESC LIMIT 20 OFFSET 40`,
 			args:  []any{"%go%", int64(10)},
 		},
 		{
-			name: "mysql", d: hsql.MySQL,
+			name: "mysql", d: sq.MySQL,
 			query: "filters[title][$containsi]=go&filters[views][$gt]=10&pagination[limit]=5",
 			sql:   "SELECT * FROM `articles` WHERE (LOWER(`title`) LIKE LOWER(?) ESCAPE '!' AND `views` > ?) LIMIT 5",
 			args:  []any{"%go%", int64(10)},
 		},
 		{
-			name: "sqlite", d: hsql.SQLite,
+			name: "sqlite", d: sq.SQLite,
 			query: "filters[title][$startsWith]=ab&pagination[limit]=5",
 			sql:   `SELECT * FROM "articles" WHERE "title" LIKE ? ESCAPE '!' LIMIT 5`,
 			args:  []any{"ab%"},
 		},
 		{
-			name: "startsWithi postgres", d: hsql.Postgres,
+			name: "startsWithi postgres", d: sq.Postgres,
 			query: "filters[title][$startsWithi]=Go_&pagination[limit]=1",
 			sql:   `SELECT * FROM "articles" WHERE "title" ILIKE $1 ESCAPE '!' LIMIT 1`,
 			args:  []any{"Go!_%"},
 		},
 		{
-			name: "endsWithi mysql", d: hsql.MySQL,
+			name: "endsWithi mysql", d: sq.MySQL,
 			query: "filters[title][$endsWithi]=Guide&pagination[limit]=1",
 			sql:   "SELECT * FROM `articles` WHERE LOWER(`title`) LIKE LOWER(?) ESCAPE '!' LIMIT 1",
 			args:  []any{"%Guide"},
 		},
 		{
-			name: "endsWithi sqlite", d: hsql.SQLite,
+			name: "endsWithi sqlite", d: sq.SQLite,
 			query: "filters[title][$endsWithi]=50%25&pagination[limit]=1",
 			sql:   `SELECT * FROM "articles" WHERE LOWER("title") LIKE LOWER(?) ESCAPE '!' LIMIT 1`,
 			args:  []any{"%50!%"},
 		},
 		{
-			name: "like wildcards are escaped", d: hsql.Postgres,
+			name: "like wildcards are escaped", d: sq.Postgres,
 			query: "filters[title][$contains]=50%25_!&pagination[limit]=1",
 			sql:   `SELECT * FROM "articles" WHERE "title" LIKE $1 ESCAPE '!' LIMIT 1`,
 			args:  []any{"%50!%!_!!%"},
 		},
 		{
-			name: "in / notIn / between", d: hsql.Postgres,
+			name: "in / notIn / between", d: sq.Postgres,
 			query: "filters[title][$in][0]=a&filters[title][$in][1]=b&filters[views][$between][0]=1&filters[views][$between][1]=9&pagination[limit]=1",
 			sql:   `SELECT * FROM "articles" WHERE ("title" IN ($1, $2) AND "views" BETWEEN $3 AND $4) LIMIT 1`,
 			args:  []any{"a", "b", int64(1), int64(9)},
 		},
 		{
-			name: "or / not / null", d: hsql.Postgres,
+			name: "or / not / null", d: sq.Postgres,
 			query: "filters[$or][0][title][$eq]=a&filters[$or][1][published][$eq]=true&filters[$not][deletedAt][$null]=true&pagination[limit]=1",
 			sql:   `SELECT * FROM "articles" WHERE (NOT ("deleted_at" IS NULL) AND ("title" = $1 OR "published" = $2)) LIMIT 1`,
 			args:  []any{"a", true},
 		},
 		{
-			name: "null=false becomes IS NOT NULL", d: hsql.SQLite,
+			name: "null=false becomes IS NOT NULL", d: sq.SQLite,
 			query: "filters[deletedAt][$null]=false&pagination[limit]=1",
 			sql:   `SELECT * FROM "articles" WHERE "deleted_at" IS NOT NULL LIMIT 1`,
 		},
 		{
-			name: "group by + aggregations", d: hsql.Postgres,
+			name: "group by + aggregations", d: sq.Postgres,
 			query: "groupBy[0]=status&agg[n][func]=count&agg[total][func]=sum&agg[total][field]=views&sort[0]=status:asc&pagination[limit]=10",
 			sql:   `SELECT "status", COUNT(*) AS "n", SUM("views") AS "total" FROM "articles" GROUP BY "status" ORDER BY "status" ASC LIMIT 10`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := hsql.Builder{Dialect: tc.d, Table: "articles"}
+			b := sq.Builder{Dialect: tc.d, Table: "articles"}
 			stmt, err := b.Select(s, parse(t, s, tc.query))
 			require.NoError(t, err)
 			require.Equal(t, tc.sql, stmt.SQL)
@@ -136,7 +136,7 @@ func TestSelect(t *testing.T) {
 func TestSelect_PlaceholderNumberingAcrossGroups(t *testing.T) {
 	s := schema(t)
 	q := parse(t, s, "filters[$or][0][title][$eq]=a&filters[$or][1][title][$eq]=b&filters[views][$gt]=3&pagination[limit]=1")
-	stmt, err := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}.Select(s, q)
+	stmt, err := sq.Builder{Dialect: sq.Postgres, Table: "articles"}.Select(s, q)
 	require.NoError(t, err)
 	require.Equal(t, `SELECT * FROM "articles" WHERE (("title" = $1 OR "title" = $2) AND "views" > $3) LIMIT 1`, stmt.SQL)
 	require.Equal(t, []any{"a", "b", int64(3)}, stmt.Args)
@@ -146,8 +146,8 @@ func TestSelect_QuotesHostileIdentifiers(t *testing.T) {
 	s := schema(t)
 	q := parse(t, s, "fields[0]=title&pagination[limit]=1")
 
-	b := hsql.Builder{
-		Dialect: hsql.Postgres,
+	b := sq.Builder{
+		Dialect: sq.Postgres,
 		Table:   `public.we"ird`,
 		Column:  func(string) string { return `ti"tle; DROP TABLE x;--` },
 	}
@@ -155,7 +155,7 @@ func TestSelect_QuotesHostileIdentifiers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `SELECT "ti""tle; DROP TABLE x;--" FROM "public"."we""ird" LIMIT 1`, stmt.SQL)
 
-	my := hsql.Builder{Dialect: hsql.MySQL, Table: "t`x", Column: func(string) string { return "c`d" }}
+	my := sq.Builder{Dialect: sq.MySQL, Table: "t`x", Column: func(string) string { return "c`d" }}
 	stmt, err = my.Select(s, q)
 	require.NoError(t, err)
 	require.Equal(t, "SELECT `c``d` FROM `t``x` LIMIT 1", stmt.SQL)
@@ -165,7 +165,7 @@ func TestSelect_QuotesHostileIdentifiers(t *testing.T) {
 // the schema does not declare, and must never interpolate values.
 func TestHandBuiltQueriesAreRechecked(t *testing.T) {
 	s := schema(t)
-	b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+	b := sq.Builder{Dialect: sq.Postgres, Table: "articles"}
 
 	cases := map[string]*snorql.Query{
 		"unknown field":     {Filters: snorql.Condition{Path: snorql.Path{"password"}, Operator: snorql.OpEq, Value: snorql.Value{"x"}}},
@@ -180,7 +180,7 @@ func TestHandBuiltQueriesAreRechecked(t *testing.T) {
 	}
 	for name, q := range cases {
 		_, err := b.Select(s, q)
-		require.ErrorIs(t, err, hsql.ErrInvalid, name)
+		require.ErrorIs(t, err, sq.ErrInvalid, name)
 	}
 
 	// A hostile alias is quoted, never executed.
@@ -202,10 +202,10 @@ func TestHandBuiltQueriesAreRechecked(t *testing.T) {
 
 func TestUnsupportedAndConfigErrors(t *testing.T) {
 	s := schema(t)
-	b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+	b := sq.Builder{Dialect: sq.Postgres, Table: "articles"}
 
 	_, err := b.Select(s, parse(t, s, "populate[0]=author"))
-	require.ErrorIs(t, err, hsql.ErrUnsupported)
+	require.ErrorIs(t, err, sq.ErrUnsupported)
 
 	b2 := b
 	b2.IgnorePopulate = true
@@ -213,26 +213,26 @@ func TestUnsupportedAndConfigErrors(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = b.Select(s, parse(t, s, "filters[author][name][$eq]=x"))
-	require.ErrorIs(t, err, hsql.ErrUnsupported)
+	require.ErrorIs(t, err, sq.ErrUnsupported)
 
 	_, err = b.Select(s, parse(t, s, "sort[0]=author.name:asc"))
-	require.ErrorIs(t, err, hsql.ErrUnsupported)
+	require.ErrorIs(t, err, sq.ErrUnsupported)
 
-	_, err = hsql.Builder{Table: "t"}.Select(s, &snorql.Query{})
-	require.ErrorIs(t, err, hsql.ErrConfig)
-	_, err = hsql.Builder{Dialect: hsql.Postgres}.Select(s, &snorql.Query{})
-	require.ErrorIs(t, err, hsql.ErrConfig)
+	_, err = sq.Builder{Table: "t"}.Select(s, &snorql.Query{})
+	require.ErrorIs(t, err, sq.ErrConfig)
+	_, err = sq.Builder{Dialect: sq.Postgres}.Select(s, &snorql.Query{})
+	require.ErrorIs(t, err, sq.ErrConfig)
 	_, err = b.Select(nil, &snorql.Query{})
-	require.ErrorIs(t, err, hsql.ErrInvalid)
+	require.ErrorIs(t, err, sq.ErrInvalid)
 
 	start := 5
 	_, err = b.Select(s, &snorql.Query{Pagination: snorql.Pagination{Start: &start}})
-	require.ErrorIs(t, err, hsql.ErrInvalid, "offset without limit")
+	require.ErrorIs(t, err, sq.ErrInvalid, "offset without limit")
 }
 
 func TestCountAndParts(t *testing.T) {
 	s := schema(t)
-	b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+	b := sq.Builder{Dialect: sq.Postgres, Table: "articles"}
 
 	stmt, err := b.Count(s, parse(t, s, "filters[views][$gt]=1&sort[0]=title&pagination[limit]=5"))
 	require.NoError(t, err)
@@ -243,7 +243,7 @@ func TestCountAndParts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, `SELECT COUNT(*) FROM (SELECT 1 FROM "articles" GROUP BY "status") AS "snorql_groups"`, stmt.SQL)
 
-	p, err := hsql.Builder{Dialect: hsql.Postgres}.Parts(s, parse(t, s, "filters[views][$gt]=1&pagination[limit]=5"))
+	p, err := sq.Builder{Dialect: sq.Postgres}.Parts(s, parse(t, s, "filters[views][$gt]=1&pagination[limit]=5"))
 	require.NoError(t, err)
 	require.Equal(t, `"views" > $1`, p.Where)
 	require.Equal(t, 5, *p.Limit)
@@ -254,6 +254,6 @@ func TestSnakeCase(t *testing.T) {
 		"createdAt": "created_at", "ID": "id", "userID": "user_id", "HTTPServer": "http_server",
 		"title": "title", "already_snake": "already_snake", "A": "a", "v2Name": "v2_name", "": "",
 	} {
-		require.Equal(t, want, hsql.SnakeCase(in), in)
+		require.Equal(t, want, sq.SnakeCase(in), in)
 	}
 }
