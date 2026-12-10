@@ -1,0 +1,4844 @@
+# snorql: full documentation
+
+> snorql is a Go library (module github.com/DhimasYulian/snorql, Go 1.26+) that turns
+> untrusted URL query strings and JSON request bodies into a validated, typed
+> *snorql.Query, restricted by an allow-list Schema you declare. Adapters turn that
+> query into SQL, GORM scopes or MongoDB filters and pipelines.
+
+This file is generated from the pages under site/ by site/scripts/build-llms.mjs.
+Do not edit it by hand. A shorter index is at llms.txt.
+
+
+<!-- source: site/guide/introduction.md -->
+
+# Introduction
+
+Snorql turns an untrusted query string, or a JSON body, into a **validated Go query**. You declare once which fields, operators and relations a client may touch. Everything else is rejected before it reaches your database.
+
+## The problem
+
+Every list endpoint ends up needing filtering, sorting and paging. The two usual answers are both painful.
+
+**Hand-rolled** parsing repeats on every endpoint, and every copy is a chance to leak something:
+
+```go
+if t := r.URL.Query().Get("title"); t != "" {
+    db = db.Where("title LIKE ?", "%"+t+"%") // % and _ are not escaped
+}
+col := r.URL.Query().Get("sort")
+db = db.Order(col)                            // SQL injection
+// ...and 40 more lines per endpoint
+```
+
+**A generic query language** (GraphQL, OData, a REST filter DSL) gives clients far more power than they need, and you still have to defend it.
+
+Snorql sits in between. Clients get a small, familiar, bracket-style syntax (`filters[title][$containsi]=go`). You get a typed `*snorql.Query` that is guaranteed to contain only what your schema allows.
+
+```go
+q, err := snorql.ParseRequest(r, schema)
+if err != nil {
+    http.Error(w, err.Error(), snorql.HTTPStatus(r.Method, err))
+    return
+}
+stmt, _ := builder.Select(schema, q)
+rows, _ := db.QueryContext(ctx, stmt.SQL, stmt.Args...)
+```
+
+## How it works
+
+url.Values or JSON body -> Parse -> Build -> Validate against Schema -> *snorql.Query
+
+1. **Parse** splits each key into path segments using bracket (LHS) notation. `filters[title][$containsi]` becomes `["filters", "title", "$containsi"]`. Resource limits are enforced here, before any schema work.
+2. **Build** assembles the segments into a typed tree: `Filters`, `Fields`, `Sort`, `GroupBy`, `Aggregations` (the `agg` parameter), `Pagination` and `Populates`.
+3. **Validate** checks the tree against your `Schema`: every field, operator, relation and alias must be declared, and every value is coerced to the field's declared type.
+
+The same request, as a query string and as a JSON body, produces an identical result:
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[title][$containsi]=go
+  &filters[views][$gt]=100
+  &sort[0]=views:desc
+  &pagination[limit]=10
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": {
+      "$containsi": "go"
+    },
+    "views": {
+      "$gt": 100
+    }
+  },
+  "sort": [
+    "views:desc"
+  ],
+  "pagination": {
+    "limit": 10
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "filters": [
+      {
+        "field": "title",
+        "op": "$containsi",
+        "type": "condition",
+        "values": [
+          "go"
+        ]
+      },
+      {
+        "field": "views",
+        "op": "$gt",
+        "type": "condition",
+        "values": [
+          100
+        ]
+      }
+    ],
+    "type": "and"
+  },
+  "pagination": {
+    "limit": 10
+  },
+  "sort": [
+    {
+      "path": [
+        "views"
+      ],
+      "direction": "desc"
+    }
+  ]
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE ("title" ILIKE $1 ESCAPE '!' AND "views" > $2) ORDER BY "views" DESC LIMIT 10
+
+-- args: ["%go%",100]
+```
+
+A request that steps outside the schema never gets past validation:
+
+```qs
+GET /articles?filters[password][$eq]=hunter2
+```
+
+Response: 400 Bad Request `snorql: unknown field: "password" is not filterable`
+
+## What is in the box
+
+| Package | What it does |
+| --- | --- |
+| [`snorql`](https://dhimasyulian.github.io/snorql/reference/api) | The core: schema builder, query-string and JSON parsing, validation, helpers. No ORM or driver dependencies. |
+| [`snorql/sql`](https://dhimasyulian.github.io/snorql/integrations/sql) | Dependency-free SQL builder for PostgreSQL, MySQL and SQLite. Bound values, quoted identifiers. |
+| [`snorql-gorm`](https://dhimasyulian.github.io/snorql/integrations/gorm) | GORM scopes (`db.Scopes`) and `Preload` for populate. Separate module. |
+| [`snorql-mongo`](https://dhimasyulian.github.io/snorql/integrations/mongo) | `bson` filters, find options and aggregation pipelines (mongo-driver v2). Separate module. |
+
+## Design principles
+
+- **Allow-lists, not block-lists.** A field, operator or relation that is not in your schema does not exist for the client.
+- **Typed values.** Values are coerced to `int64`, `float64`, `bool`, `time.Time` or `string` according to the schema, so adapters bind real types, never raw strings.
+- **Bounded work.** Every parse is limited in parameter count, key and value size, nesting, list size and body size. Every request gets a bounded page.
+- **Fail closed.** Anything an adapter cannot translate is an error. Nothing is silently dropped.
+- **One syntax, two transports.** The bracket syntax works in a URL, in a form body and, as JSON, in a `QUERY` body (RFC 10008).
+
+## What Snorql is not
+
+Snorql validates and translates **read queries**. It does not authenticate users, decide who may see which rows, or write data. Row-level rules (for example `tenant_id = ?`) belong in your own code, applied next to the Snorql query. See [Security & limits](https://dhimasyulian.github.io/snorql/reference/security#authorization-is-yours).
+
+## Next steps
+
+- [Getting started](https://dhimasyulian.github.io/snorql/guide/getting-started): install, define a schema, handle a request.
+- [Defining a schema](https://dhimasyulian.github.io/snorql/guide/schema): every builder method, field types and the operator matrix.
+- [Query reference](https://dhimasyulian.github.io/snorql/query/parameters): every parameter, with live examples.
+- [Playground](https://dhimasyulian.github.io/snorql/playground): run the real engine in your browser.
+
+---
+
+<!-- source: site/guide/getting-started.md -->
+
+# Getting started
+
+From `go get` to a working, safe list endpoint in four steps.
+
+## Install
+
+Snorql needs **Go 1.26 or newer**.
+
+```bash
+go get github.com/DhimasYulian/snorql
+```
+
+The core has no ORM or database driver dependency. Add an adapter only if you want one:
+
+```bash
+go get github.com/DhimasYulian/snorql-gorm    # GORM scopes + Preload
+go get github.com/DhimasYulian/snorql-mongo   # MongoDB filters + pipelines
+```
+
+The SQL builder (`github.com/DhimasYulian/snorql/sql`) ships inside the core module.
+
+## 1. Declare a schema
+
+A schema is the contract between your API and its clients. Build it once at startup and share it: a built `Schema` is immutable and safe for concurrent use.
+
+```go
+schema, err := snorql.NewSchema("article").
+    Filterable("title", snorql.TypeString, snorql.OpEq, snorql.OpContainsi).
+    Filterable("views", snorql.TypeInt, snorql.OpGt, snorql.OpBetween).
+    Filterable("status", snorql.TypeString, snorql.OpEq, snorql.OpIn).
+    Sortable("title", "views").
+    Selectable("id", "title", "views", "status").
+    Groupable("status").
+    Aggregatable("views").
+    MaxLimit(100).
+    DefaultLimit(25).
+    Build()
+if err != nil {
+    log.Fatal(err) // every builder mistake is reported here, joined
+}
+```
+
+See [Defining a schema](https://dhimasyulian.github.io/snorql/guide/schema) for the full list of methods and rules.
+
+## 2. Parse the request
+
+`ParseRequest` reads the URL query string for `GET` and `HEAD`, and the body for `QUERY` and `POST`:
+
+```go
+func list(w http.ResponseWriter, r *http.Request) {
+    q, err := snorql.ParseRequest(r, schema, snorql.Strict())
+    if err != nil {
+        http.Error(w, err.Error(), snorql.HTTPStatus(r.Method, err))
+        return
+    }
+    // q is a validated *snorql.Query
+}
+```
+
+`snorql.Strict()` rejects unknown top-level parameters, so a typo such as `filter[title]` is an error instead of silently doing nothing. Leave it off only if the same query string carries unrelated parameters. Request bodies are always strict.
+
+Already have a `url.Values`? Call `snorql.Parse(values, schema)` instead.
+
+## 3. Handle errors
+
+Errors are structured. Use `errors.As` to inspect them, and `snorql.HTTPStatus` to choose a status code:
+
+```go
+q, err := snorql.ParseRequest(r, schema)
+if err != nil {
+    var qerr *snorql.Error
+    if errors.As(err, &qerr) {
+        log.Printf("kind=%v field=%q operator=%q", qerr.Kind, qerr.Field, qerr.Operator)
+    }
+    http.Error(w, err.Error(), snorql.HTTPStatus(r.Method, err))
+    return
+}
+```
+
+Parse and build errors stop at the first problem. Validation errors are collected across filters, fields, sort, populate and pagination and joined with `errors.Join`. See [Errors & status codes](https://dhimasyulian.github.io/snorql/reference/errors).
+
+## 4. Run the query
+
+Pick the integration that matches your data layer. All of them receive the same `*snorql.Query`.
+
+**database/sql**
+
+```go
+import hsql "github.com/DhimasYulian/snorql/sql"
+
+b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+stmt, err := b.Select(schema, q)
+if err != nil { /* 500: the query passed snorql but cannot be built */ }
+
+rows, err := db.QueryContext(ctx, stmt.SQL, stmt.Args...)
+// SELECT * FROM "articles" WHERE "views" > $1 ORDER BY "title" ASC LIMIT 26
+```
+
+**GORM**
+
+```go
+import snorqlgorm "github.com/DhimasYulian/snorql-gorm"
+
+var articles []Article
+err := db.Model(&Article{}).
+    Scopes(snorqlgorm.Scopes(schema, q)).
+    Find(&articles).Error
+
+```
+
+**MongoDB**
+
+```go
+import snorqlmongo "github.com/DhimasYulian/snorql-mongo"
+
+filter, _ := snorqlmongo.Filter(schema, q)
+opts, _ := snorqlmongo.FindOptions(schema, q)
+cur, err := coll.Find(ctx, filter, opts)
+
+// grouping or populate: pipe, _ := snorqlmongo.Pipeline(schema, q)
+```
+
+Every query is bounded: a request without `limit` gets the schema's `DefaultLimit`. See [Pagination](https://dhimasyulian.github.io/snorql/query/pagination).
+
+## A complete server
+
+```go
+package main
+
+import (
+    "database/sql"
+    "encoding/json"
+    "log"
+    "net/http"
+
+    "github.com/DhimasYulian/snorql"
+    hsql "github.com/DhimasYulian/snorql/sql"
+)
+
+func main() {
+    schema, err := snorql.NewSchema("article").
+        Filterable("title", snorql.TypeString, snorql.OpEq, snorql.OpContainsi).
+        Filterable("views", snorql.TypeInt, snorql.OpGt, snorql.OpBetween).
+        Sortable("title", "views").
+        Selectable("id", "title", "views").
+        MaxLimit(100).
+        Build()
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    var db *sql.DB // open your database here
+    b := hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}
+
+    list := func(w http.ResponseWriter, r *http.Request) {
+        q, err := snorql.ParseRequest(r, schema, snorql.Strict())
+        if err != nil {
+            http.Error(w, err.Error(), snorql.HTTPStatus(r.Method, err))
+            return
+        }
+        stmt, err := b.Select(schema, q)
+        if err != nil {
+            http.Error(w, "internal error", http.StatusInternalServerError)
+            return
+        }
+        rows, err := db.QueryContext(r.Context(), stmt.SQL, stmt.Args...)
+        if err != nil {
+            http.Error(w, "internal error", http.StatusInternalServerError)
+            return
+        }
+        defer rows.Close()
+
+        var items []map[string]any
+        // ... scan rows into items ...
+
+        if r.Method == snorql.MethodQuery {
+            w.Header().Set("Accept-Query", snorql.AcceptQuery)
+        }
+        json.NewEncoder(w).Encode(map[string]any{"data": items})
+    }
+
+    mux := http.NewServeMux()
+    mux.HandleFunc("GET /articles", list)
+    mux.HandleFunc("QUERY /articles", list) // RFC 10008
+    log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Try it:
+
+```bash
+# query string
+curl -G 'localhost:8080/articles' \
+  --data-urlencode 'filters[title][$containsi]=go' \
+  --data-urlencode 'sort[0]=views:desc'
+
+# HTTP QUERY with a JSON body
+curl -X QUERY 'localhost:8080/articles' \
+  -H 'Content-Type: application/json' \
+  -d '{"filters":{"views":{"$gt":100}},"sort":["views:desc"]}'
+```
+
+> **Escaping in the shell.** `$` is special in most shells and `[` `]` are special in `curl` globbing. Use `curl -G --data-urlencode` (as above) or single quotes with `--globoff`.
+
+## Next steps
+
+- [Defining a schema](https://dhimasyulian.github.io/snorql/guide/schema)
+- [Parameters overview](https://dhimasyulian.github.io/snorql/query/parameters)
+- [Choosing an adapter](https://dhimasyulian.github.io/snorql/integrations/)
+- [Playground](https://dhimasyulian.github.io/snorql/playground)
+
+---
+
+<!-- source: site/guide/schema.md -->
+
+# Defining a schema
+
+A schema declares everything a client is allowed to ask for. Nothing outside it can be reached: not a field, not an operator, not a relation.
+
+## The builder
+
+Start with `snorql.NewSchema(name)`, chain declarations, and finish with `Build()`.
+
+```go
+schema, err := snorql.NewSchema("article").
+    // what can be filtered, with which operators
+    Filterable("title", snorql.TypeString, snorql.OpEq, snorql.OpContainsi, snorql.OpStartsWith).
+    Filterable("views", snorql.TypeInt, snorql.OpGt, snorql.OpGte, snorql.OpBetween).
+    Filterable("publishedAt", snorql.TypeDate, snorql.OpGt, snorql.OpLt, snorql.OpNull).
+    // what can be sorted, selected, grouped and aggregated
+    Sortable("title", "views", "publishedAt").
+    Selectable("id", "title", "views", "publishedAt").
+    Groupable("status").
+    Aggregatable("views").
+    // related schemas, and how deep a client may reach
+    Relation("author", authorSchema, 2).
+    Relation("revisions", revisionSchema, 1, snorql.Hidden()).
+    // paging limits
+    MaxLimit(100).
+    DefaultLimit(25).
+    MaxStart(10_000).
+    Build()
+```
+
+| Method | Declares |
+| --- | --- |
+| `Filterable(name, type, ops...)` | A field that may appear in `filters`, its type, and the operators allowed on it. |
+| `Sortable(names...)` | Fields allowed in `sort`. |
+| `Selectable(names...)` | Fields allowed in `fields` (projection). |
+| `Groupable(names...)` | Fields allowed in `groupBy`. |
+| `Aggregatable(names...)` | Fields allowed as the `field` of a `sum` or `avg` aggregation. |
+| `Relation(name, target, maxDepth, opts...)` | A named relation to another schema. |
+| `MaxLimit(n)` | The largest `pagination[limit]` a client may ask for. Default `100`, hard cap `1000`. |
+| `DefaultLimit(n)` | The limit applied when the request has none. Defaults to `MaxLimit`. |
+| `MaxStart(n)` | The largest `pagination[start]` offset. Default `1,000,000`. |
+
+Each capability is declared **independently**. A field that is filterable is not automatically sortable or selectable, and the other way round. This is deliberate: you may want clients to filter by `status` without ever seeing it, or select `body` without filtering on it.
+
+## Field types
+
+`Filterable` takes a `FieldType`. The type decides how the raw text of a query value is turned into a Go value, and which operators make sense.
+
+| Constant | Value | Query value is parsed as | Go value |
+| --- | --- | --- | --- |
+| `snorql.TypeString` | `"string"` | any text | `string` |
+| `snorql.TypeInt` | `"int"` | base-10 integer, full 64-bit precision | `int64` |
+| `snorql.TypeNumber` | `"number"` | decimal number. `NaN` and `Inf` are rejected | `float64` |
+| `snorql.TypeBool` | `"bool"` | `1 t T TRUE true True`, or `0 f F FALSE false False` | `bool` |
+| `snorql.TypeDate` | `"date"` | RFC 3339 timestamp, for example `2026-12-06T10:00:00Z` | `time.Time` |
+
+> **Prefer TypeInt for ids and counters.** `TypeNumber` is a `float64`, which loses precision above 2^53. `TypeInt` keeps every digit of an `int64`.
+
+Values that do not parse are rejected with `ErrInvalidValue`:
+
+```qs
+GET /articles?filters[views][$gt]=1.5
+```
+
+Response: 400 Bad Request `snorql: invalid value: field "views": "1.5" is not a valid integer`
+
+```qs
+GET /articles?filters[publishedAt][$gt]=2026-01-01
+```
+
+Response: 400 Bad Request `snorql: invalid value: field "publishedAt": "2026-01-01" is not a valid RFC3339 date`
+
+```qs
+GET /articles?filters[rating][$gt]=NaN
+```
+
+Response: 400 Bad Request `snorql: invalid value: field "rating": "NaN" is not a valid number`
+
+## Operators per type
+
+The builder checks every operator against the field's type, so a mistake is caught when the schema is built, not on a customer's request. Declaring an operator that does not fit returns `ErrOperatorTypeMismatch`.
+
+| Operator | string | int | number | date | bool |
+| --- | :-: | :-: | :-: | :-: | :-: |
+| `$eq` `$ne` | yes | yes | yes | yes | yes |
+| `$gt` `$gte` `$lt` `$lte` | yes | yes | yes | yes | no |
+| `$in` `$notIn` `$between` | yes | yes | yes | yes | no |
+| `$contains` `$containsi` `$startsWith` `$startsWithi` `$endsWith` `$endsWithi` | yes | no | no | no | no |
+| `$null` `$notNull` | yes | yes | yes | yes | yes |
+
+Pattern operators are string-only because `LIKE` on a number is a bug in disguise (a float such as `1e+06` would become the pattern `%1e+06%`).
+
+## Sortable, selectable, groupable, aggregatable
+
+These four take plain field names:
+
+```go
+Sortable("title", "views", "publishedAt")
+Selectable("id", "title", "views")
+Groupable("status", "country")
+Aggregatable("views", "rating")
+```
+
+- **Selectable** is your column allow-list. Anything you leave out (a password hash, internal notes) can never be returned through `fields`. See [Fields](https://dhimasyulian.github.io/snorql/query/fields).
+- **Groupable** and **Aggregatable** are separate on purpose: grouping by `status` is cheap, summing a field is a different decision. See [Group by & aggregations](https://dhimasyulian.github.io/snorql/query/aggregations).
+
+Names must not be empty. Declaring the same name twice in `Filterable` is `ErrDuplicateField`.
+
+## Relations
+
+A relation points at **another schema**, so each related resource gets its own allow-list:
+
+```go
+authorSchema, _ := snorql.NewSchema("author").
+    Filterable("name", snorql.TypeString, snorql.OpEq, snorql.OpContainsi).
+    Sortable("name").
+    Selectable("id", "name").
+    Build()
+
+articleSchema, _ := snorql.NewSchema("article").
+    Filterable("title", snorql.TypeString, snorql.OpEq).
+    Relation("author", authorSchema, 2).
+    Build()
+```
+
+With that in place a client may populate `author`, filter through it (`filters[author][name][$eq]=Ada`), and, inside a populate, filter, sort and select using **the author schema's** rules.
+
+### maxDepth
+
+The third argument says how deep a client may reach this relation, counted from the root query:
+
+- `1`: only directly on the resource (`populate[author]`).
+- `2`: also one level down, inside another populate (`populate[comments][populate][author]`).
+- and so on.
+
+A relation that you want clients to reach through a parent must be declared with a depth of at least that level. If a nested populate is rejected with `ErrNestingTooDeep`, raise the depth of the **inner** relation.
+
+### Hidden from the wildcard
+
+`populate=*` expands to every relation of the schema. Mark expensive or sensitive relations with `snorql.Hidden()` to keep them out of the wildcard. A client can still ask for them by name:
+
+```go
+Relation("revisions", revisionSchema, 1, snorql.Hidden())
+```
+
+## Limits
+
+| Setting | Default | Allowed | Effect |
+| --- | --- | --- | --- |
+| `MaxLimit` | `100` | `1` to `1000` | Upper bound for `pagination[limit]`. |
+| `DefaultLimit` | `MaxLimit` | `1` to `MaxLimit` | Applied when the request has no `limit`, so a query can never be unbounded. |
+| `MaxStart` | `1,000,000` | `0` and up | Upper bound for `pagination[start]`. Large offsets make the database scan and discard rows. |
+
+## Build errors
+
+`Build()` collects every problem and returns them joined with `errors.Join`, so you see all of them at once. Check each with `errors.Is`:
+
+| Error | Raised when |
+| --- | --- |
+| `ErrEmptyName` | A schema, field or relation name is empty. |
+| `ErrNoOperators` | A `Filterable` field lists no operators. |
+| `ErrUnknownOperator` | An operator is not one of the 17 Snorql operators. |
+| `ErrOperatorTypeMismatch` | An operator does not apply to the field's type, for example `$contains` on an `int`. |
+| `ErrUnknownFieldType` | The type is not `string`, `int`, `number`, `bool` or `date`. |
+| `ErrDuplicateField` / `ErrDuplicateRelation` | A name is declared twice. |
+| `ErrNilTarget` | A relation's target schema is `nil`. |
+| `ErrInvalidMaxDepth` | A relation's `maxDepth` is below 1. |
+| `ErrInvalidMaxLimit` | `MaxLimit` is outside `1..1000`. |
+| `ErrInvalidDefaultLimit` | `DefaultLimit` is outside `1..MaxLimit`. |
+| `ErrInvalidMaxStart` | `MaxStart` is negative. |
+
+## Immutability
+
+`Build()` returns an immutable snapshot. Changing the builder afterwards does not touch a schema you already built, and the getters return copies. Build your schemas once at startup and share them between goroutines freely.
+
+## A complete example
+
+The documentation uses one schema throughout. Here it is in Go:
+
+```go
+authorSchema, _ := snorql.NewSchema("author").
+    Filterable("name", snorql.TypeString, snorql.OpEq, snorql.OpNe, snorql.OpContainsi, snorql.OpStartsWith).
+    Filterable("country", snorql.TypeString, snorql.OpEq, snorql.OpIn).
+    Sortable("name", "country").
+    Selectable("name", "country").
+    Relation("profile", profileSchema, 3).
+    Build()
+
+articleSchema, err := snorql.NewSchema("article").
+    Filterable("id", snorql.TypeInt, snorql.OpEq, snorql.OpIn).
+    Filterable("title", snorql.TypeString, snorql.OpEq, snorql.OpNe, snorql.OpContains, snorql.OpContainsi,
+        snorql.OpStartsWith, snorql.OpStartsWithi, snorql.OpEndsWith, snorql.OpEndsWithi, snorql.OpIn, snorql.OpNotIn, snorql.OpNull, snorql.OpNotNull).
+    Filterable("body", snorql.TypeString, snorql.OpContainsi).
+    Filterable("views", snorql.TypeInt, snorql.OpEq, snorql.OpNe, snorql.OpGt, snorql.OpGte, snorql.OpLt, snorql.OpLte,
+        snorql.OpIn, snorql.OpBetween).
+    Filterable("rating", snorql.TypeNumber, snorql.OpGt, snorql.OpGte, snorql.OpLt, snorql.OpLte, snorql.OpBetween).
+    Filterable("status", snorql.TypeString, snorql.OpEq, snorql.OpNe, snorql.OpIn, snorql.OpNotIn).
+    Filterable("featured", snorql.TypeBool, snorql.OpEq, snorql.OpNe).
+    Filterable("deletedAt", snorql.TypeDate, snorql.OpNull, snorql.OpNotNull).
+    Filterable("publishedAt", snorql.TypeDate, snorql.OpGt, snorql.OpGte, snorql.OpLt, snorql.OpLte,
+        snorql.OpBetween, snorql.OpNull, snorql.OpNotNull).
+    Sortable("id", "title", "views", "rating", "status", "publishedAt").
+    Selectable("id", "title", "body", "views", "rating", "status", "featured", "publishedAt").
+    Groupable("status").
+    Aggregatable("views", "rating").
+    Relation("author", authorSchema, 3).
+    Relation("tags", tagSchema, 2).
+    Relation("revisions", revisionSchema, 1, snorql.Hidden()).
+    MaxLimit(100).
+    DefaultLimit(25).
+    Build()
+```
+
+## Schema as JSON (playground format)
+
+The [playground](https://dhimasyulian.github.io/snorql/playground) accepts the same schema as a JSON document and shows the equivalent Go for you. It is handy for experiments: edit it, and watch which requests start or stop being valid. This is not a production configuration format; in your application you build schemas with the Go builder.
+
+*Schema (playground JSON format)*
+
+```json
+{
+  "name": "article",
+  "maxLimit": 100,
+  "defaultLimit": 25,
+  "fields": {
+    "id": {
+      "type": "int",
+      "filter": [
+        "$eq",
+        "$in"
+      ],
+      "sort": true,
+      "select": true
+    },
+    "title": {
+      "type": "string",
+      "filter": [
+        "$eq",
+        "$ne",
+        "$contains",
+        "$containsi",
+        "$startsWith",
+        "$startsWithi",
+        "$endsWith",
+        "$endsWithi",
+        "$in",
+        "$notIn",
+        "$null",
+        "$notNull"
+      ],
+      "sort": true,
+      "select": true
+    },
+    "body": {
+      "type": "string",
+      "filter": [
+        "$containsi"
+      ],
+      "select": true
+    },
+    "views": {
+      "type": "int",
+      "filter": [
+        "$eq",
+        "$ne",
+        "$gt",
+        "$gte",
+        "$lt",
+        "$lte",
+        "$in",
+        "$between"
+      ],
+      "sort": true,
+      "select": true,
+      "aggregate": true
+    },
+    "rating": {
+      "type": "number",
+      "filter": [
+        "$gt",
+        "$gte",
+        "$lt",
+        "$lte",
+        "$between"
+      ],
+      "sort": true,
+      "select": true,
+      "aggregate": true
+    },
+    "status": {
+      "type": "string",
+      "filter": [
+        "$eq",
+        "$ne",
+        "$in",
+        "$notIn"
+      ],
+      "sort": true,
+      "select": true,
+      "group": true
+    },
+    "featured": {
+      "type": "bool",
+      "filter": [
+        "$eq",
+        "$ne"
+      ],
+      "select": true
+    },
+    "deletedAt": {
+      "type": "date",
+      "filter": [
+        "$null",
+        "$notNull"
+      ]
+    },
+    "publishedAt": {
+      "type": "date",
+      "filter": [
+        "$gt",
+        "$gte",
+        "$lt",
+        "$lte",
+        "$between",
+        "$null",
+        "$notNull"
+      ],
+      "sort": true,
+      "select": true
+    }
+  },
+  "relations": {
+    "author": {
+      "depth": 3,
+      "fields": {
+        "name": {
+          "type": "string",
+          "filter": [
+            "$eq",
+            "$ne",
+            "$containsi",
+            "$startsWith"
+          ],
+          "sort": true,
+          "select": true
+        },
+        "country": {
+          "type": "string",
+          "filter": [
+            "$eq",
+            "$in"
+          ],
+          "sort": true,
+          "select": true
+        }
+      },
+      "relations": {
+        "profile": {
+          "depth": 3,
+          "fields": {
+            "bio": {
+              "type": "string",
+              "select": true
+            },
+            "website": {
+              "type": "string",
+              "filter": [
+                "$notNull"
+              ],
+              "select": true
+            }
+          }
+        }
+      }
+    },
+    "tags": {
+      "depth": 2,
+      "fields": {
+        "label": {
+          "type": "string",
+          "filter": [
+            "$eq",
+            "$in"
+          ],
+          "sort": true,
+          "select": true
+        }
+      }
+    },
+    "revisions": {
+      "depth": 1,
+      "hidden": true,
+      "fields": {
+        "note": {
+          "type": "string",
+          "select": true
+        }
+      }
+    }
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `type` | `string`, `int`, `number`, `bool` or `date` |
+| `filter` | list of allowed operators; omit if the field is not filterable |
+| `sort`, `select`, `group`, `aggregate` | booleans |
+| `relations.<name>.depth` | the relation's `maxDepth` |
+| `relations.<name>.hidden` | `true` for `snorql.Hidden()` |
+| `maxLimit`, `defaultLimit` | paging limits |
+
+## Design tips
+
+- **Start small.** Declare only what the client needs. Adding a field later is a one-line change; removing one breaks callers.
+- **Never make secrets selectable.** The `Selectable` allow-list is the only thing between a client and your `password_hash` column.
+- **Think about indexes.** `$contains`, `$containsi` and `$endsWith` cannot use a plain B-tree index. Offer them on columns where a scan is acceptable, or add a trigram or full-text index.
+- **Cap relations.** A small `maxDepth` and `Hidden()` keep `populate=*` from becoming an accidental data export.
+
+---
+
+<!-- source: site/query/parameters.md -->
+
+# Parameters overview
+
+Seven top-level parameters make up the whole query language. Each is optional, and each is checked against your [schema](https://dhimasyulian.github.io/snorql/guide/schema).
+
+| Parameter | Type | Description | Declared with |
+| --- | --- | --- | --- |
+| [`filters`](https://dhimasyulian.github.io/snorql/query/filters) | Object | Conditions to match, with `$and`, `$or`, `$not`. | `Filterable` |
+| [`sort`](https://dhimasyulian.github.io/snorql/query/sort) | String or array | Order of the results. | `Sortable` |
+| [`pagination`](https://dhimasyulian.github.io/snorql/query/pagination) | Object | `start`, `limit`. | `MaxLimit`, `DefaultLimit`, `MaxStart` |
+| [`fields`](https://dhimasyulian.github.io/snorql/query/fields) | String or array | Columns to return. | `Selectable` |
+| [`populate`](https://dhimasyulian.github.io/snorql/query/populate) | String, array or object | Related data to include. | `Relation` |
+| [`groupBy`](https://dhimasyulian.github.io/snorql/query/aggregations) | String or array | Fields to group by. | `Groupable` |
+| [`agg`](https://dhimasyulian.github.io/snorql/query/aggregations) | Object | `count`, `sum`, `avg` with an output alias. | `Aggregatable` |
+
+Any other top-level name is ignored in a plain query string, and rejected with `ErrUnknownParameter` when you pass `snorql.Strict()` or send a request body.
+
+## Syntax
+
+Snorql reads **bracket (LHS) notation**: the shape of the query is encoded in the key, the value is always a string.
+
+```qs
+filters[author][name][$eq]=Ada
+```
+
+| Pattern | Meaning |
+| --- | --- |
+| `a[b][c]=v` | Nested object: `{ a: { b: { c: "v" } } }` |
+| `a[0]=x&a[1]=y` | List, in index order: `{ a: ["x", "y"] }` |
+| `a=x` | Single value. Allowed for `fields`, `sort`, `groupBy` and `populate` as a shorthand. |
+
+Indices are explicit, so order never depends on the order the parameters were sent. Repeating an index (`fields[0]=a&fields[0]=b`), negative indices and mixing a single value with indexed values are errors rather than "last one wins".
+
+## Building queries in a client
+
+You rarely write these by hand. With the [`qs`](https://github.com/ljharb/qs) library:
+
+```js
+import qs from 'qs'
+
+const query = qs.stringify(
+  {
+    filters: { title: { $containsi: 'go' }, views: { $gt: 100 } },
+    sort: ['views:desc'],
+    pagination: { limit: 10 },
+  },
+  { encodeValuesOnly: true },
+)
+
+const res = await fetch(`/articles?${query}`)
+```
+
+Or send the same object as the body of an [HTTP `QUERY`](https://dhimasyulian.github.io/snorql/query/http-query) request:
+
+```js
+const res = await fetch('/articles', {
+  method: 'QUERY',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ filters: { title: { $containsi: 'go' } } }),
+})
+```
+
+## Putting it together
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[$or][0][status][$eq]=draft
+  &filters[$or][1][views][$gte]=500
+  &filters[featured][$eq]=true
+  &fields[0]=id
+  &fields[1]=title
+  &sort[0]=views:desc
+  &pagination[start]=20
+  &pagination[limit]=10
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "$or": [
+      {
+        "status": {
+          "$eq": "draft"
+        }
+      },
+      {
+        "views": {
+          "$gte": 500
+        }
+      }
+    ],
+    "featured": {
+      "$eq": true
+    }
+  },
+  "fields": [
+    "id",
+    "title"
+  ],
+  "sort": [
+    "views:desc"
+  ],
+  "pagination": {
+    "start": 20,
+    "limit": 10
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "fields": [
+    "id",
+    "title"
+  ],
+  "filters": {
+    "filters": [
+      {
+        "filters": [
+          {
+            "field": "status",
+            "op": "$eq",
+            "type": "condition",
+            "values": [
+              "draft"
+            ]
+          },
+          {
+            "field": "views",
+            "op": "$gte",
+            "type": "condition",
+            "values": [
+              500
+            ]
+          }
+        ],
+        "type": "or"
+      },
+      {
+        "field": "featured",
+        "op": "$eq",
+        "type": "condition",
+        "values": [
+          true
+        ]
+      }
+    ],
+    "type": "and"
+  },
+  "pagination": {
+    "start": 20,
+    "limit": 10
+  },
+  "sort": [
+    {
+      "path": [
+        "views"
+      ],
+      "direction": "desc"
+    }
+  ]
+}
+```
+
+**SQL**
+
+```sql
+SELECT "id", "title" FROM "articles" WHERE (("status" = $1 OR "views" >= $2) AND "featured" = $3) ORDER BY "views" DESC LIMIT 10 OFFSET 20
+
+-- args: ["draft",500,true]
+```
+
+## Reading the parsed query
+
+The trees on these pages are a readable view of the validated `*snorql.Query`, the same view the [playground](https://dhimasyulian.github.io/snorql/playground) shows. Filters are nodes:
+
+| `type` | Shape | Go type |
+| --- | --- | --- |
+| `condition` | `field`, `op`, `values` (already coerced to the field type) | `snorql.Condition` |
+| `and` | `filters`: list of nodes | `snorql.And` |
+| `or` | `filters`: list of nodes | `snorql.Or` |
+| `not` | `filter`: one node | `snorql.Not` |
+
+`field` is the path joined with dots (`author.name`). Everything else (`fields`, `sort`, `groupBy`, `agg`, `pagination`, `populate`) mirrors the Go struct.
+
+## Limits that apply to every request
+
+| Limit | Default |
+| --- | --- |
+| Parameters per request | 512 |
+| Key length | 512 bytes |
+| Value length | 1 KiB |
+| Path segments per key | 32 |
+| Values in one `$in` / `$notIn` | 100 |
+| Request body | 256 KiB |
+| Nesting of `$and`/`$or`/`$not` | 10 |
+
+Override them with `snorql.WithLimits`. See [Security & limits](https://dhimasyulian.github.io/snorql/reference/security).
+
+---
+
+<!-- source: site/query/filters.md -->
+
+# Filters
+
+Filter results with `filters[field][operator]=value`. Only fields declared with `Filterable`, and only the operators declared for them, are accepted.
+
+```qs
+GET /articles?filters[field][$operator]=value
+```
+
+Fields of a related schema are reached by adding the relation name: `filters[author][name][$eq]=Ada`.
+
+## Operators
+
+| Operator | Meaning | Value |
+| --- | --- | --- |
+| `$eq` | Equal | one |
+| `$ne` | Not equal | one |
+| `$lt` `$lte` | Less than, less than or equal | one |
+| `$gt` `$gte` | Greater than, greater than or equal | one |
+| `$in` `$notIn` | In, or not in, a list | indexed list, 1 to 100 |
+| `$between` | Between two values, inclusive | indexed list of exactly 2 |
+| `$contains` | Contains (case-sensitive on PostgreSQL) | one, string fields only |
+| `$containsi` | Contains, case-insensitive | one, string fields only |
+| `$startsWith` `$endsWith` | Starts or ends with | one, string fields only |
+| `$startsWithi` `$endsWithi` | Starts or ends with, case-insensitive | one, string fields only |
+| `$null` | Is null | `true` or `false` |
+| `$notNull` | Is not null | `true` or `false` |
+| `$and` `$or` `$not` | Logical combinators | see [below](#combining-filters) |
+
+The complete table, with the SQL and MongoDB each operator becomes, is in the [operator reference](https://dhimasyulian.github.io/snorql/reference/operators).
+
+## Filter values
+
+Query-string values are text. Snorql coerces each one to the type you declared for the field, and rejects it if it does not fit:
+
+| Field type | Accepted | Rejected |
+| --- | --- | --- |
+| `string` | anything | |
+| `int` | `42`, `-7` | `1.5`, `abc`, empty |
+| `number` | `4.5`, `1e3` | `NaN`, `Inf`, `abc` |
+| `bool` | `true`, `false`, `1`, `0`, `t`, `f` (any case) | `yes`, `no`, empty |
+| `date` | RFC 3339: `2026-12-06T10:00:00Z` | `2026-12-06`, `yesterday` |
+
+`$null` and `$notNull` take a boolean: `$null=false` means "is not null", and `$notNull=false` means "is null".
+
+## Comparison
+
+**Query string**
+
+```qs
+GET /articles?filters[status][$eq]=published
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "status": {
+      "$eq": "published"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "status",
+    "op": "$eq",
+    "type": "condition",
+    "values": [
+      "published"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "status" = $1 LIMIT 25
+
+-- args: ["published"]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[status][$ne]=draft
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "status": {
+      "$ne": "draft"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "status",
+    "op": "$ne",
+    "type": "condition",
+    "values": [
+      "draft"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "status" <> $1 LIMIT 25
+
+-- args: ["draft"]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[views][$gt]=100
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "views": {
+      "$gt": 100
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "views",
+    "op": "$gt",
+    "type": "condition",
+    "values": [
+      100
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "views" > $1 LIMIT 25
+
+-- args: [100]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[views][$gte]=100
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "views": {
+      "$gte": 100
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "views",
+    "op": "$gte",
+    "type": "condition",
+    "values": [
+      100
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "views" >= $1 LIMIT 25
+
+-- args: [100]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[rating][$lt]=3.5
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "rating": {
+      "$lt": 3.5
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "rating",
+    "op": "$lt",
+    "type": "condition",
+    "values": [
+      3.5
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "rating" < $1 LIMIT 25
+
+-- args: [3.5]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[views][$lte]=10
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "views": {
+      "$lte": 10
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "views",
+    "op": "$lte",
+    "type": "condition",
+    "values": [
+      10
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "views" <= $1 LIMIT 25
+
+-- args: [10]
+```
+
+## Lists and ranges
+
+`$in`, `$notIn` and `$between` need **indexed values**. A single `filters[id][$in]=1,2` is rejected.
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[id][$in][0]=3
+  &filters[id][$in][1]=6
+  &filters[id][$in][2]=8
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "id": {
+      "$in": [
+        3,
+        6,
+        8
+      ]
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "id",
+    "op": "$in",
+    "type": "condition",
+    "values": [
+      3,
+      6,
+      8
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "id" IN ($1, $2, $3) LIMIT 25
+
+-- args: [3,6,8]
+```
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[status][$notIn][0]=draft
+  &filters[status][$notIn][1]=archived
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "status": {
+      "$notIn": [
+        "draft",
+        "archived"
+      ]
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "status",
+    "op": "$notIn",
+    "type": "condition",
+    "values": [
+      "draft",
+      "archived"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "status" NOT IN ($1, $2) LIMIT 25
+
+-- args: ["draft","archived"]
+```
+
+`$between` is inclusive and takes exactly two values:
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[views][$between][0]=100
+  &filters[views][$between][1]=500
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "views": {
+      "$between": [
+        100,
+        500
+      ]
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "views",
+    "op": "$between",
+    "type": "condition",
+    "values": [
+      100,
+      500
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "views" BETWEEN $1 AND $2 LIMIT 25
+
+-- args: [100,500]
+```
+
+Dates work the same way:
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[publishedAt][$between][0]=2026-01-01T00:00:00Z
+  &filters[publishedAt][$between][1]=2026-12-31T23:59:59Z
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "publishedAt": {
+      "$between": [
+        "2026-01-01T00:00:00Z",
+        "2026-12-31T23:59:59Z"
+      ]
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "publishedAt",
+    "op": "$between",
+    "type": "condition",
+    "values": [
+      "2026-01-01T00:00:00Z",
+      "2026-12-31T23:59:59Z"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "published_at" BETWEEN $1 AND $2 LIMIT 25
+
+-- args: ["2026-01-01T00:00:00Z","2026-12-31T23:59:59Z"]
+```
+
+## Text search
+
+User text is matched **literally**: `%`, `_` and the escape character are escaped before they reach a `LIKE` pattern, so a client cannot turn a search into a wildcard scan.
+
+**Query string**
+
+```qs
+GET /articles?filters[title][$contains]=Go
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": {
+      "$contains": "Go"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "title",
+    "op": "$contains",
+    "type": "condition",
+    "values": [
+      "Go"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "title" LIKE $1 ESCAPE '!' LIMIT 25
+
+-- args: ["%Go%"]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[title][$containsi]=go
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": {
+      "$containsi": "go"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "title",
+    "op": "$containsi",
+    "type": "condition",
+    "values": [
+      "go"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "title" ILIKE $1 ESCAPE '!' LIMIT 25
+
+-- args: ["%go%"]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[title][$startsWith]=Intro
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": {
+      "$startsWith": "Intro"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "title",
+    "op": "$startsWith",
+    "type": "condition",
+    "values": [
+      "Intro"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "title" LIKE $1 ESCAPE '!' LIMIT 25
+
+-- args: ["Intro%"]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[title][$endsWith]=guide
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": {
+      "$endsWith": "guide"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "title",
+    "op": "$endsWith",
+    "type": "condition",
+    "values": [
+      "guide"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "title" LIKE $1 ESCAPE '!' LIMIT 25
+
+-- args: ["%guide"]
+```
+
+The `i` variants ignore case, like `$containsi`:
+
+**Query string**
+
+```qs
+GET /articles?filters[title][$startsWithi]=intro
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": {
+      "$startsWithi": "intro"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "title",
+    "op": "$startsWithi",
+    "type": "condition",
+    "values": [
+      "intro"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "title" ILIKE $1 ESCAPE '!' LIMIT 25
+
+-- args: ["intro%"]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[title][$endsWithi]=GUIDE
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": {
+      "$endsWithi": "GUIDE"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "title",
+    "op": "$endsWithi",
+    "type": "condition",
+    "values": [
+      "GUIDE"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "title" ILIKE $1 ESCAPE '!' LIMIT 25
+
+-- args: ["%GUIDE"]
+```
+
+> **Case sensitivity differs by database.** `$contains`, `$startsWith` and `$endsWith` are case-sensitive on PostgreSQL. MySQL and SQLite follow the column collation. `$containsi`, `$startsWithi` and `$endsWithi` are always case-insensitive. All pattern operators skip plain indexes.
+
+## Null checks
+
+**Query string**
+
+```qs
+GET /articles?filters[deletedAt][$null]=true
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "deletedAt": {
+      "$null": true
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "deletedAt",
+    "op": "$null",
+    "type": "condition"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "deleted_at" IS NULL LIMIT 25
+
+-- args: []
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[publishedAt][$notNull]=true
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "publishedAt": {
+      "$notNull": true
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "publishedAt",
+    "op": "$notNull",
+    "type": "condition"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "published_at" IS NOT NULL LIMIT 25
+
+-- args: []
+```
+
+`$null=false` is normalised to `$notNull`, so an adapter only ever sees the operator that describes the SQL it must write:
+
+**Query string**
+
+```qs
+GET /articles?filters[title][$null]=false
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": {
+      "$null": false
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "title",
+    "op": "$notNull",
+    "type": "condition"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "title" IS NOT NULL LIMIT 25
+
+-- args: []
+```
+
+## Combining filters
+
+### Implicit AND
+
+Several fields in `filters` are joined with AND:
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[status][$eq]=published
+  &filters[views][$gt]=100
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "status": {
+      "$eq": "published"
+    },
+    "views": {
+      "$gt": 100
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "filters": [
+      {
+        "field": "status",
+        "op": "$eq",
+        "type": "condition",
+        "values": [
+          "published"
+        ]
+      },
+      {
+        "field": "views",
+        "op": "$gt",
+        "type": "condition",
+        "values": [
+          100
+        ]
+      }
+    ],
+    "type": "and"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE ("status" = $1 AND "views" > $2) LIMIT 25
+
+-- args: ["published",100]
+```
+
+### $and, $or and $not
+
+`$and` and `$or` take an indexed list of filters. `$not` takes one filter. They can be nested up to ten levels deep.
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[$or][0][status][$eq]=draft
+  &filters[$or][1][views][$gte]=500
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "$or": [
+      {
+        "status": {
+          "$eq": "draft"
+        }
+      },
+      {
+        "views": {
+          "$gte": 500
+        }
+      }
+    ]
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "filters": [
+      {
+        "field": "status",
+        "op": "$eq",
+        "type": "condition",
+        "values": [
+          "draft"
+        ]
+      },
+      {
+        "field": "views",
+        "op": "$gte",
+        "type": "condition",
+        "values": [
+          500
+        ]
+      }
+    ],
+    "type": "or"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE ("status" = $1 OR "views" >= $2) LIMIT 25
+
+-- args: ["draft",500]
+```
+
+**Query string**
+
+```qs
+GET /articles?filters[$not][status][$eq]=draft
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "$not": {
+      "status": {
+        "$eq": "draft"
+      }
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "filter": {
+      "field": "status",
+      "op": "$eq",
+      "type": "condition",
+      "values": [
+        "draft"
+      ]
+    },
+    "type": "not"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE NOT ("status" = $1) LIMIT 25
+
+-- args: ["draft"]
+```
+
+Nesting, here "(draft OR archived) AND views over 10":
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[$and][0][$or][0][status][$eq]=draft
+  &filters[$and][0][$or][1][status][$eq]=archived
+  &filters[$and][1][views][$gt]=10
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "$and": [
+      {
+        "$or": [
+          {
+            "status": {
+              "$eq": "draft"
+            }
+          },
+          {
+            "status": {
+              "$eq": "archived"
+            }
+          }
+        ]
+      },
+      {
+        "views": {
+          "$gt": 10
+        }
+      }
+    ]
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "filters": [
+      {
+        "filters": [
+          {
+            "field": "status",
+            "op": "$eq",
+            "type": "condition",
+            "values": [
+              "draft"
+            ]
+          },
+          {
+            "field": "status",
+            "op": "$eq",
+            "type": "condition",
+            "values": [
+              "archived"
+            ]
+          }
+        ],
+        "type": "or"
+      },
+      {
+        "field": "views",
+        "op": "$gt",
+        "type": "condition",
+        "values": [
+          10
+        ]
+      }
+    ],
+    "type": "and"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE (("status" = $1 OR "status" = $2) AND "views" > $3) LIMIT 25
+
+-- args: ["draft","archived",10]
+```
+
+### Several conditions on one field
+
+A field node accepts **exactly one operator**. Two operators on the same field are rejected:
+
+```qs
+GET /articles
+  ?filters[views][$gt]=10
+  &filters[views][$lt]=500
+```
+
+Response: rejected `"views" must have exactly one child, has 2`
+
+Write a range with `$between`, or put each condition in its own `$and` entry:
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[$and][0][views][$gt]=10
+  &filters[$and][1][views][$lt]=500
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "$and": [
+      {
+        "views": {
+          "$gt": 10
+        }
+      },
+      {
+        "views": {
+          "$lt": 500
+        }
+      }
+    ]
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "filters": [
+      {
+        "field": "views",
+        "op": "$gt",
+        "type": "condition",
+        "values": [
+          10
+        ]
+      },
+      {
+        "field": "views",
+        "op": "$lt",
+        "type": "condition",
+        "values": [
+          500
+        ]
+      }
+    ],
+    "type": "and"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE ("views" > $1 AND "views" < $2) LIMIT 25
+
+-- args: [10,500]
+```
+
+## Deep filtering through relations
+
+Reach a related schema's fields by naming the relation. The field must be `Filterable` on the **related** schema.
+
+**Query string**
+
+```qs
+GET /articles?filters[author][country][$eq]=ID
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "author": {
+      "country": {
+        "$eq": "ID"
+      }
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "author.country",
+    "op": "$eq",
+    "type": "condition",
+    "values": [
+      "ID"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+A relation node, like a field node, holds one condition. To test two fields of the same relation, put each under `$and`:
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[$and][0][author][country][$eq]=ID
+  &filters[$and][1][author][name][$startsWith]=A
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "$and": [
+      {
+        "author": {
+          "country": {
+            "$eq": "ID"
+          }
+        }
+      },
+      {
+        "author": {
+          "name": {
+            "$startsWith": "A"
+          }
+        }
+      }
+    ]
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "filters": [
+      {
+        "field": "author.country",
+        "op": "$eq",
+        "type": "condition",
+        "values": [
+          "ID"
+        ]
+      },
+      {
+        "field": "author.name",
+        "op": "$startsWith",
+        "type": "condition",
+        "values": [
+          "A"
+        ]
+      }
+    ],
+    "type": "and"
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+> **Not every adapter can join.** Filtering through a relation needs a `JOIN`. The built-in SQL builder, `snorql-gorm` and `snorql-mongo` return an error rather than guess; filter inside [`populate[...][filters]`](https://dhimasyulian.github.io/snorql/query/populate#filtering-and-sorting-a-relation) instead, or use `Parts` with your own join. See [Choosing an adapter](https://dhimasyulian.github.io/snorql/integrations/).
+
+## When a filter is rejected
+
+```qs
+GET /articles?filters[password][$eq]=hunter2
+```
+
+Response: 400 Bad Request `snorql: unknown field: "password" is not filterable`
+
+```qs
+GET /articles?filters[title][$gt]=a
+```
+
+Response: 400 Bad Request `snorql: operator not allowed: operator "$gt" is not allowed on field "title"`
+
+```qs
+GET /articles?filters[views][$gt]=lots
+```
+
+Response: 400 Bad Request `snorql: invalid value: field "views": "lots" is not a valid integer`
+
+```qs
+GET /articles?filters[id][$in]=1,2
+```
+
+Response: 400 Bad Request `snorql: invalid filters: $in requires indexed values (e.g. [$in][0]=a), not a single value`
+
+```qs
+GET /articles?filters[views][$between][0]=1
+```
+
+Response: 400 Bad Request `snorql: invalid filters: $between requires exactly 2 values, got 1`
+
+Every rejection names the problem, and the HTTP status comes from `snorql.HTTPStatus`. See [Errors & status codes](https://dhimasyulian.github.io/snorql/reference/errors).
+
+---
+
+<!-- source: site/query/sort.md -->
+
+# Sort
+
+Order results with `sort`. Each entry is a field, optionally followed by `:asc` or `:desc`.
+
+```qs
+GET /articles?sort[0]=field:direction
+```
+
+Only fields declared with `Sortable` are accepted. Direction defaults to `asc`.
+
+## Single field
+
+**Query string**
+
+```qs
+GET /articles?sort[0]=views:desc
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "sort": [
+    "views:desc"
+  ]
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "sort": [
+    {
+      "path": [
+        "views"
+      ],
+      "direction": "desc"
+    }
+  ]
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" ORDER BY "views" DESC LIMIT 25
+
+-- args: []
+```
+
+A single value works without an index:
+
+**Query string**
+
+```qs
+GET /articles?sort=title
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "sort": "title"
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "sort": [
+    {
+      "path": [
+        "title"
+      ],
+      "direction": "asc"
+    }
+  ]
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" ORDER BY "title" ASC LIMIT 25
+
+-- args: []
+```
+
+## Several fields
+
+Entries apply in index order: first by `status`, then by `views` within each status.
+
+**Query string**
+
+```qs
+GET /articles
+  ?sort[0]=status:asc
+  &sort[1]=views:desc
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "sort": [
+    "status:asc",
+    "views:desc"
+  ]
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "sort": [
+    {
+      "path": [
+        "status"
+      ],
+      "direction": "asc"
+    },
+    {
+      "path": [
+        "views"
+      ],
+      "direction": "desc"
+    }
+  ]
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" ORDER BY "status" ASC, "views" DESC LIMIT 25
+
+-- args: []
+```
+
+## Sorting by a related field
+
+Use a dotted path. The field must be `Sortable` on the related schema.
+
+**Query string**
+
+```qs
+GET /articles?sort[0]=author.name:asc
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "sort": [
+    "author.name:asc"
+  ]
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "sort": [
+    {
+      "path": [
+        "author",
+        "name"
+      ],
+      "direction": "asc"
+    }
+  ]
+}
+```
+
+> **Adapter support.** Sorting through a relation needs a join. The SQL builder, `snorql-gorm` and `snorql-mongo` return an error instead of ignoring it. See [Choosing an adapter](https://dhimasyulian.github.io/snorql/integrations/).
+
+## With grouping
+
+When a query uses `groupBy` or `agg`, every sort key must be one of the `groupBy` fields. See [Group by & aggregations](https://dhimasyulian.github.io/snorql/query/aggregations).
+
+## When a sort is rejected
+
+```qs
+GET /articles?sort[0]=body:asc
+```
+
+Response: 400 Bad Request `snorql: unknown field: field is not sortable`
+
+```qs
+GET /articles?sort[0]=views:up
+```
+
+Response: 400 Bad Request `snorql: invalid sort: invalid direction "up"`
+
+```qs
+GET /articles
+  ?sort[0]=title
+  &sort[0]=views
+```
+
+Response: 400 Bad Request `snorql: invalid sort: duplicate index 0`
+
+Rules:
+
+- The field must be `Sortable`.
+- The direction must be `asc` or `desc`.
+- Each index may appear once. Ambiguous input is rejected, never resolved by "last one wins".
+
+---
+
+<!-- source: site/query/pagination.md -->
+
+# Pagination
+
+Page through results with `start` and `limit`. Every request is bounded: if the client sends no limit, the schema's default applies.
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `pagination[start]` | integer | `0` | Number of rows to skip (offset). |
+| `pagination[limit]` | integer | schema `DefaultLimit` | Rows per page. `1` up to `MaxLimit`. |
+
+## Offset and limit
+
+**Query string**
+
+```qs
+GET /articles
+  ?pagination[start]=20
+  &pagination[limit]=10
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "pagination": {
+    "start": 20,
+    "limit": 10
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "start": 20,
+    "limit": 10
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" LIMIT 10 OFFSET 20
+
+-- args: []
+```
+
+With no `pagination` at all, the response is still bounded. Using the example schema (`DefaultLimit(25)`), the parsed query carries `limit: 25`:
+
+**Query string**
+
+```qs
+GET /articles?sort[0]=views:desc
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "sort": [
+    "views:desc"
+  ]
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "sort": [
+    {
+      "path": [
+        "views"
+      ],
+      "direction": "desc"
+    }
+  ]
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" ORDER BY "views" DESC LIMIT 25
+
+-- args: []
+```
+
+## Knowing whether there is a next page
+
+Snorql fetches exactly `limit` rows and does not return a total. Two simple options:
+
+- **Ask for one more than you show.** Request `limit=11`, display 10, and treat an 11th row as "there is a next page". No extra query is needed.
+- **Count explicitly.** When a client really needs a total, use `Builder.Count` in the [SQL builder](https://dhimasyulian.github.io/snorql/integrations/sql#counting) or `PipelineFacet` in [snorql-mongo](https://dhimasyulian.github.io/snorql/integrations/mongo#counting-with-a-facet).
+
+## Limits
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `MaxLimit` | `100` | Larger `limit` values are rejected, never silently clamped. |
+| `DefaultLimit` | `MaxLimit` | Used when the request has no `limit`. |
+| `MaxStart` | `1,000,000` | Larger offsets are rejected. |
+
+```qs
+GET /articles?pagination[limit]=0
+```
+
+Response: 400 Bad Request `snorql: invalid pagination: limit 0 must be at least 1`
+
+```qs
+GET /articles?pagination[limit]=101
+```
+
+Response: 400 Bad Request `snorql: invalid pagination: limit 101 exceeds max 100`
+
+```qs
+GET /articles?pagination[start]=2000000
+```
+
+Response: 400 Bad Request `snorql: invalid pagination: start 2000000 exceeds max 1000000`
+
+```qs
+GET /articles?pagination[start]=-1
+```
+
+Response: 400 Bad Request `snorql: invalid pagination: start must be non-negative`
+
+## Page numbers
+
+Snorql has no `page` and `pageSize`. Convert in the client: `start = (page - 1) * pageSize`, `limit = pageSize`.
+
+```qs
+GET /articles?pagination[page]=2
+```
+
+Response: 400 Bad Request `snorql: invalid pagination: unknown pagination key "page"`
+
+## Deep paging
+
+Large offsets are slow in every database, because it must read and discard every skipped row. `MaxStart` is a guard rail, not a fix. For feeds that clients scroll deeply, prefer keyset pagination: sort by a unique, indexed field and filter past the last value you returned (here `$lt` on `views`; a unique column such as `id` is better).
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[views][$lt]=1200
+  &sort[0]=views:desc
+  &pagination[limit]=25
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "views": {
+      "$lt": 1200
+    }
+  },
+  "sort": [
+    "views:desc"
+  ],
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "filters": {
+    "field": "views",
+    "op": "$lt",
+    "type": "condition",
+    "values": [
+      1200
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  },
+  "sort": [
+    {
+      "path": [
+        "views"
+      ],
+      "direction": "desc"
+    }
+  ]
+}
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE "views" < $1 ORDER BY "views" DESC LIMIT 25
+
+-- args: [1200]
+```
+
+---
+
+<!-- source: site/query/fields.md -->
+
+# Fields
+
+Choose which columns come back with `fields`. Only fields declared with `Selectable` can be requested.
+
+```qs
+GET /articles?fields[0]=title&fields[1]=views
+```
+
+## Selecting fields
+
+**Query string**
+
+```qs
+GET /articles
+  ?fields[0]=id
+  &fields[1]=title
+  &fields[2]=views
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "fields": [
+    "id",
+    "title",
+    "views"
+  ]
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "fields": [
+    "id",
+    "title",
+    "views"
+  ],
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT "id", "title", "views" FROM "articles" LIMIT 25
+
+-- args: []
+```
+
+A single value works without an index:
+
+**Query string**
+
+```qs
+GET /articles?fields=title
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "fields": "title"
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "fields": [
+    "title"
+  ],
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT "title" FROM "articles" LIMIT 25
+
+-- args: []
+```
+
+## Without `fields`
+
+When `fields` is absent the adapter returns its default projection (the SQL builder emits `SELECT *`). If a table has columns you must never expose, do not rely on the default: have your handler always apply a projection, or select explicitly in your own query.
+
+> **Tip.** `Selectable` is the allow-list for what a client may *ask* for. It does not shrink the default projection. Treat the two as separate decisions.
+
+## Fields on populated relations
+
+Each relation's `fields` is checked against **that relation's** schema. See [Populate](https://dhimasyulian.github.io/snorql/query/populate).
+
+**Query string**
+
+```qs
+GET /articles?populate[author][fields][0]=name
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "populate": {
+    "author": {
+      "fields": [
+        "name"
+      ]
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "populate": [
+    {
+      "fields": [
+        "name"
+      ],
+      "relation": "author"
+    }
+  ]
+}
+```
+
+## With grouping
+
+A grouped or aggregated query may only select its `groupBy` fields. See [Group by & aggregations](https://dhimasyulian.github.io/snorql/query/aggregations).
+
+## When a selection is rejected
+
+```qs
+GET /articles?fields[0]=password
+```
+
+Response: 400 Bad Request `snorql: unknown field: field is not selectable`
+
+```qs
+GET /articles
+  ?fields[0]=title
+  &fields[0]=body
+```
+
+Response: 400 Bad Request `snorql: invalid fields: duplicate index 0`
+
+---
+
+<!-- source: site/query/populate.md -->
+
+# Populate
+
+Include related data with `populate`. Relations come from `Relation(...)` in your schema, and each populated relation is validated against its **own** schema.
+
+Relations are never included unless asked for. There are three forms.
+
+## Wildcard
+
+`populate=*` includes every relation of the schema **except** those declared with `snorql.Hidden()`. It must be used alone.
+
+**Query string**
+
+```qs
+GET /articles?populate=*
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "populate": "*"
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "populate": [
+    {
+      "relation": "author"
+    },
+    {
+      "relation": "tags"
+    }
+  ]
+}
+```
+
+## List of relations
+
+**Query string**
+
+```qs
+GET /articles
+  ?populate[0]=author
+  &populate[1]=tags
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "populate": [
+    "author",
+    "tags"
+  ]
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "populate": [
+    {
+      "relation": "author"
+    },
+    {
+      "relation": "tags"
+    }
+  ]
+}
+```
+
+## Per-relation options
+
+Key by relation name to shape each one. Each relation accepts `fields`, `sort`, `filters` and a nested `populate`:
+
+```qs
+populate[author][fields][0]=name
+populate[author][sort][0]=name:asc
+populate[author][filters][name][$containsi]=a
+populate[author][populate][profile][fields][0]=bio
+```
+
+### Selecting fields of a relation
+
+**Query string**
+
+```qs
+GET /articles
+  ?populate[author][fields][0]=name
+  &populate[author][fields][1]=country
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "populate": {
+    "author": {
+      "fields": [
+        "name",
+        "country"
+      ]
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "populate": [
+    {
+      "fields": [
+        "name",
+        "country"
+      ],
+      "relation": "author"
+    }
+  ]
+}
+```
+
+### Filtering and sorting a relation
+
+Inside a populate, `filters` and `sort` use the **related** schema's rules, and apply to the related rows:
+
+**Query string**
+
+```qs
+GET /articles
+  ?populate[tags][filters][label][$in][0]=go
+  &populate[tags][filters][label][$in][1]=sql
+  &populate[tags][sort][0]=label:asc
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "populate": {
+    "tags": {
+      "filters": {
+        "label": {
+          "$in": [
+            "go",
+            "sql"
+          ]
+        }
+      },
+      "sort": [
+        "label:asc"
+      ]
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "populate": [
+    {
+      "filters": {
+        "field": "label",
+        "op": "$in",
+        "type": "condition",
+        "values": [
+          "go",
+          "sql"
+        ]
+      },
+      "relation": "tags"
+    }
+  ]
+}
+```
+
+### Nested relations
+
+Nest under `populate`, keyed by the inner relation's name:
+
+**Query string**
+
+```qs
+GET /articles
+  ?populate[author][fields][0]=name
+  &populate[author][populate][profile][fields][0]=bio
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "populate": {
+    "author": {
+      "fields": [
+        "name"
+      ],
+      "populate": {
+        "profile": {
+          "fields": [
+            "bio"
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "pagination": {
+    "limit": 25
+  },
+  "populate": [
+    {
+      "fields": [
+        "name"
+      ],
+      "populate": [
+        {
+          "fields": [
+            "bio"
+          ],
+          "relation": "profile"
+        }
+      ],
+      "relation": "author"
+    }
+  ]
+}
+```
+
+> **Keyed, not indexed.** Inside a relation use `populate[author][populate][profile]`, not `populate[author][populate][0]=profile`. The indexed form is only for the top level. If you build queries with `qs`, express nested populate as objects, not arrays.
+
+## Depth
+
+A relation can only be reached up to its declared `maxDepth`. With `profile` declared at depth 3, the nested examples above are fine. A relation declared with depth `1` can only be populated directly on the root, never through another relation:
+
+```go
+Relation("revisions", revisionSchema, 1, snorql.Hidden())
+```
+
+Asking for more depth than a relation allows is rejected with `ErrNestingTooDeep`, for example `relation "profile" at depth 1 exceeds max depth 1`. Raise the **inner** relation's `maxDepth` to allow it.
+
+## Rules
+
+- You cannot mix the list form (`populate[0]=author`) and the keyed form (`populate[author][fields][0]=name`) in one request. Use the keyed form for everything.
+- `populate=*` cannot be combined with other populate parameters.
+- Dotted paths (`populate[0]=author.profile`) are not supported. Nest instead.
+- In a request body, a nested relation needs at least one option (`fields`, `sort` or `filters`) to be recorded.
+
+```qs
+GET /articles
+  ?populate[0]=author
+  &populate[author][fields][0]=name
+```
+
+Response: 400 Bad Request `snorql: invalid populate: cannot mix shorthand/indexed and relation-keyed syntax`
+
+```qs
+GET /articles?populate[0]=author.profile
+```
+
+Response: 400 Bad Request `snorql: invalid populate: unknown relation`
+
+```qs
+GET /articles?populate[0]=comments
+```
+
+Response: 400 Bad Request `snorql: invalid populate: unknown relation`
+
+## What your adapter does with it
+
+Snorql validates populate and expands the wildcard. Loading the related rows is the adapter's job:
+
+| Adapter | How populate runs |
+| --- | --- |
+| [snorql-gorm](https://dhimasyulian.github.io/snorql/integrations/gorm) | `Preload`, with per-relation fields, filters, sort and depth |
+| [snorql-mongo](https://dhimasyulian.github.io/snorql/integrations/mongo) | `$lookup` stages in `Pipeline` (results are always arrays) |
+| [SQL builder](https://dhimasyulian.github.io/snorql/integrations/sql) | Not expressible in one statement. Set `IgnorePopulate` and load relations yourself. |
+
+Writing your own loader? Two helpers do the bookkeeping:
+
+```go
+for _, p := range snorql.ResolvePopulates(schema, q) { // expands populate=*, skips Hidden
+    rel, _ := schema.Relation(p.Relation)
+    sub := snorql.PopulateQuery(p) // the relation's own fields, filters, sorts
+    // run sub against rel.Target ...
+}
+```
+
+---
+
+<!-- source: site/query/aggregations.md -->
+
+# Group by & aggregations
+
+Summarise rows with `groupBy` and `agg`. Snorql validates the combination so it can never produce invalid SQL.
+
+| Parameter | Declared with | Description |
+| --- | --- | --- |
+| `groupBy[0]=field` | `Groupable` | Group rows by one or more fields. |
+| `agg[alias][func]=count\|sum\|avg` | | The function to compute. |
+| `agg[alias][field]=field` | `Aggregatable` | The field to aggregate. Optional for `count`, required for `sum` and `avg`. |
+
+## Group and count
+
+**Query string**
+
+```qs
+GET /articles
+  ?groupBy[0]=status
+  &agg[total][func]=count
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "groupBy": [
+    "status"
+  ],
+  "agg": {
+    "total": {
+      "func": "count"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "agg": [
+    {
+      "alias": "total",
+      "func": "count",
+      "field": "*"
+    }
+  ],
+  "groupBy": [
+    "status"
+  ],
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT "status", COUNT(*) AS "total" FROM "articles" GROUP BY "status" LIMIT 25
+
+-- args: []
+```
+
+`count` without a field counts rows (`COUNT(*)`). A single `groupBy` value works without an index:
+
+**Query string**
+
+```qs
+GET /articles
+  ?groupBy=status
+  &agg[total][func]=count
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "agg": [
+    {
+      "alias": "total",
+      "func": "count",
+      "field": "*"
+    }
+  ],
+  "groupBy": [
+    "status"
+  ],
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT "status", COUNT(*) AS "total" FROM "articles" GROUP BY "status" LIMIT 25
+
+-- args: []
+```
+
+## Sum and average
+
+**Query string**
+
+```qs
+GET /articles
+  ?groupBy[0]=status
+  &agg[views][func]=sum
+  &agg[views][field]=views
+  &agg[avgRating][func]=avg
+  &agg[avgRating][field]=rating
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "groupBy": [
+    "status"
+  ],
+  "agg": {
+    "views": {
+      "func": "sum",
+      "field": "views"
+    },
+    "avgRating": {
+      "func": "avg",
+      "field": "rating"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "agg": [
+    {
+      "alias": "avgRating",
+      "func": "avg",
+      "field": "rating"
+    },
+    {
+      "alias": "views",
+      "func": "sum",
+      "field": "views"
+    }
+  ],
+  "groupBy": [
+    "status"
+  ],
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT "status", AVG("rating") AS "avgRating", SUM("views") AS "views" FROM "articles" GROUP BY "status" LIMIT 25
+
+-- args: []
+```
+
+## Aggregating without groups
+
+Without `groupBy`, the aggregate covers the whole filtered set and returns one row:
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[status][$eq]=published
+  &agg[n][func]=count
+  &agg[views][func]=sum
+  &agg[views][field]=views
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "status": {
+      "$eq": "published"
+    }
+  },
+  "agg": {
+    "n": {
+      "func": "count"
+    },
+    "views": {
+      "func": "sum",
+      "field": "views"
+    }
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "agg": [
+    {
+      "alias": "n",
+      "func": "count",
+      "field": "*"
+    },
+    {
+      "alias": "views",
+      "func": "sum",
+      "field": "views"
+    }
+  ],
+  "filters": {
+    "field": "status",
+    "op": "$eq",
+    "type": "condition",
+    "values": [
+      "published"
+    ]
+  },
+  "pagination": {
+    "limit": 25
+  }
+}
+```
+
+**SQL**
+
+```sql
+SELECT COUNT(*) AS "n", SUM("views") AS "views" FROM "articles" WHERE "status" = $1 LIMIT 25
+
+-- args: ["published"]
+```
+
+## Sorting groups
+
+Sort keys must be `groupBy` fields:
+
+**Query string**
+
+```qs
+GET /articles
+  ?groupBy[0]=status
+  &agg[n][func]=count
+  &sort[0]=status:asc
+  &pagination[limit]=10
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "groupBy": [
+    "status"
+  ],
+  "agg": {
+    "n": {
+      "func": "count"
+    }
+  },
+  "sort": [
+    "status:asc"
+  ],
+  "pagination": {
+    "limit": 10
+  }
+}
+```
+
+**Parsed query**
+
+**snorql.Query*
+
+```json
+{
+  "agg": [
+    {
+      "alias": "n",
+      "func": "count",
+      "field": "*"
+    }
+  ],
+  "groupBy": [
+    "status"
+  ],
+  "pagination": {
+    "limit": 10
+  },
+  "sort": [
+    {
+      "path": [
+        "status"
+      ],
+      "direction": "asc"
+    }
+  ]
+}
+```
+
+**SQL**
+
+```sql
+SELECT "status", COUNT(*) AS "n" FROM "articles" GROUP BY "status" ORDER BY "status" ASC LIMIT 10
+
+-- args: []
+```
+
+Pagination applies to the **groups**, not the underlying rows.
+
+## Functions
+
+| Function | `field` | Result |
+| --- | --- | --- |
+| `count` | optional (defaults to `*`) | Number of rows |
+| `sum` | required, `Aggregatable` | Sum of the field |
+| `avg` | required, `Aggregatable` | Average of the field |
+
+## Aliases
+
+The alias is the output column name, so it is held to a strict pattern: `[A-Za-z_][A-Za-z0-9_]{0,62}`. Anything else is rejected before it can reach a SQL or MongoDB statement:
+
+```qs
+GET /articles?agg[x FROM users --][func]=count
+```
+
+Response: 400 Bad Request `snorql: invalid aggregation: invalid aggregation alias "x FROM users --": must match [A-Za-z_][A-Za-z0-9_]{0,62}`
+
+```qs
+GET /articles?agg[$where][func]=count
+```
+
+Response: 400 Bad Request `snorql: invalid aggregation: invalid aggregation alias "$where": must match [A-Za-z_][A-Za-z0-9_]{0,62}`
+
+## Rules
+
+A grouped or aggregated query selects **only** group columns and aggregates. Snorql enforces it:
+
+```qs
+GET /articles
+  ?groupBy[0]=status
+  &fields[0]=title
+  &agg[n][func]=count
+```
+
+Response: 400 Bad Request `snorql: invalid aggregation: field "title" must appear in groupBy when grouping or aggregating`
+
+```qs
+GET /articles
+  ?groupBy[0]=status
+  &agg[n][func]=count
+  &sort[0]=views:asc
+```
+
+Response: 400 Bad Request `snorql: invalid aggregation: sort field "views" must appear in groupBy when grouping or aggregating`
+
+```qs
+GET /articles?groupBy[0]=title
+```
+
+Response: 400 Bad Request `snorql: unknown groupBy field: field is not groupable`
+
+```qs
+GET /articles?agg[t][func]=sum
+```
+
+Response: 400 Bad Request `snorql: invalid aggregation: missing field for aggregation "t"`
+
+```qs
+GET /articles
+  ?agg[t][func]=sum
+  &agg[t][field]=title
+```
+
+Response: 400 Bad Request `snorql: invalid aggregation: field "title" is not aggregatable`
+
+```qs
+GET /articles
+  ?agg[t][func]=min
+  &agg[t][field]=views
+```
+
+Response: 400 Bad Request `snorql: invalid aggregation: invalid aggregation func "min"`
+
+## Result shape by adapter
+
+| Adapter | Output |
+| --- | --- |
+| [SQL builder](https://dhimasyulian.github.io/snorql/integrations/sql) | Group columns plus `COUNT(*) AS "alias"`, `SUM(...)`, `AVG(...)` |
+| [snorql-gorm](https://dhimasyulian.github.io/snorql/integrations/gorm) | The same, using dialect-quoted identifiers |
+| [snorql-mongo](https://dhimasyulian.github.io/snorql/integrations/mongo) | A `$group` stage. The key is in `_id` (`{_id: v}` for one field, `{_id: {a: v, b: w}}` for several). |
+
+---
+
+<!-- source: site/query/http-query.md -->
+
+# JSON bodies & HTTP QUERY
+
+Long filters do not fit comfortably in a URL, and URLs end up in access logs. [RFC 10008](https://www.rfc-editor.org/rfc/rfc10008) defines the HTTP `QUERY` method: safe, idempotent and cacheable like `GET`, but the query travels in the body. Snorql supports it directly.
+
+## Entry points
+
+| Function | Purpose |
+| --- | --- |
+| `ParseRequest(r, schema, opts...)` | `GET` and `HEAD` read the URL query string. `QUERY` and `POST` read the body. Other methods return `ErrUnsupportedMethod`. |
+| `ParseBody(contentType, body, schema, opts...)` | Parse a body you already have. |
+| `HTTPStatus(method, err)` | The suggested status code for an error. |
+| `AcceptQuery` | The value for the `Accept-Query` response header. |
+| `MethodQuery` | The string `"QUERY"`. |
+
+For `QUERY` and `POST` the URL query string is ignored.
+
+```go
+func list(w http.ResponseWriter, r *http.Request) {
+    q, err := snorql.ParseRequest(r, schema)
+    if err != nil {
+        http.Error(w, err.Error(), snorql.HTTPStatus(r.Method, err))
+        return
+    }
+    if r.Method == snorql.MethodQuery {
+        w.Header().Set("Accept-Query", snorql.AcceptQuery)
+    }
+    // ... run q ...
+}
+```
+
+With Go's `http.ServeMux`, register the method in the pattern:
+
+```go
+mux.HandleFunc("GET /articles", list)
+mux.HandleFunc("QUERY /articles", list)
+```
+
+## Media types
+
+| `Content-Type` | Body |
+| --- | --- |
+| `application/json` | A JSON object that mirrors the bracket syntax (below). |
+| `application/x-www-form-urlencoded` | The exact bracket syntax, in the body. Always strict. |
+
+A missing or malformed `Content-Type` is `ErrInvalidBody` (400). Any other type, including `+json` variants and non-UTF-8 charsets, is `ErrUnsupportedMediaType` (415). Content is never sniffed, as the RFC requires.
+
+## The JSON format
+
+The JSON document is flattened to the **same path and value pairs** as the query string, then goes through identical build and validate stages:
+
+- object members become path segments,
+- array elements become numeric indices,
+- strings, numbers and booleans become values (numbers keep their literal text, so integers beyond 2^53 stay exact),
+- `null` is rejected.
+
+So the two forms are interchangeable, and produce equal `Query` values:
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[title][$containsi]=go
+  &filters[views][$between][0]=10
+  &filters[views][$between][1]=500
+  &filters[$or][0][status][$eq]=draft
+  &filters[$or][1][status][$in][0]=review
+  &filters[$or][1][status][$in][1]=scheduled
+  &filters[$not][deletedAt][$null]=true
+  &fields[0]=title&fields[1]=status
+  &sort[0]=publishedAt:desc&sort[1]=title
+  &pagination[start]=20&pagination[limit]=25
+```
+
+**JSON body**
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": { "$containsi": "go" },
+    "views": { "$between": [10, 500] },
+    "$or": [
+      { "status": { "$eq": "draft" } },
+      { "status": { "$in": ["review", "scheduled"] } }
+    ],
+    "$not": { "deletedAt": { "$null": true } }
+  },
+  "fields": ["title", "status"],
+  "sort": ["publishedAt:desc", "title"],
+  "pagination": { "start": 20, "limit": 25 }
+}
+```
+
+`groupBy`, `agg` and `populate` map the same way:
+
+*Grouping and populate in JSON*
+
+```json
+{
+  "groupBy": ["status"],
+  "agg": {
+    "total": { "func": "count" },
+    "views": { "func": "sum", "field": "views" }
+  },
+  "populate": {
+    "author": { "fields": ["name"], "filters": { "name": { "$eq": "Ada" } } }
+  }
+}
+```
+
+`populate` also accepts `"*"` and a list of names: `"populate": ["author"]`.
+
+Parameters are put in a canonical order, so two documents that differ only in key order produce **equal** `Query` values. That makes the parsed query a good cache key: RFC 10008 makes `QUERY` responses cacheable on the request content.
+
+## What is rejected
+
+Unknown top-level keys (a typo such as `"filter"`), duplicate keys at any depth, `null`, empty keys, invalid UTF-8 and lone surrogates, data after the object, bodies over `MaxBodyBytes` (256 KiB), nesting beyond `MaxPathDepth`, and more than `MaxParams` values.
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filter": {
+    "title": {
+      "$eq": "x"
+    }
+  }
+}
+```
+
+Response: 400 Bad Request `snorql: unknown parameter: unknown parameter filter`
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {}
+}
+```
+
+Response: 400 Bad Request `snorql: invalid request body: duplicate key "filters"`
+
+*QUERY /articles   Content-Type: application/json*
+
+```json
+{
+  "filters": {
+    "title": null
+  }
+}
+```
+
+Response: 400 Bad Request `snorql: invalid request body: null is not allowed`
+
+## Status codes
+
+`HTTPStatus(method, err)` maps an error to a status:
+
+| Situation | Status |
+| --- | --- |
+| Body over the limit | `413` |
+| Unsupported media type | `415` |
+| Unsupported method | `405` |
+| Malformed JSON or form, missing `Content-Type`, limits exceeded, unknown parameter | `400` |
+| Well-formed `QUERY` or `POST` body that fails schema validation | `422` (as RFC 10008 section 2 suggests) |
+| The same failure on `GET` | `400` |
+| An error that did not come from Snorql | `500` |
+
+## Browsers and CORS
+
+`QUERY` is not a CORS-safelisted method, so a cross-origin browser request triggers a preflight. Answer it with `Access-Control-Allow-Methods: QUERY` and allow the `Content-Type` header.
+
+## A note on JSON versions
+
+Snorql streams tokens with `encoding/json` (v1) and enforces duplicate-key rejection, depth and size limits, exact number text and UTF-8 validity itself. On Go 1.27 and later, `encoding/json` is implemented on top of v2, so you get its speed with no code change.
+
+---
+
+<!-- source: site/integrations/index.md -->
+
+# Choosing an adapter
+
+Snorql validates the query. An adapter turns the validated `*snorql.Query` into something your data layer can run. The core has no ORM or driver dependency, so you only add what you use.
+
+| | [SQL builder](https://dhimasyulian.github.io/snorql/integrations/sql) | [snorql-gorm](https://dhimasyulian.github.io/snorql/integrations/gorm) | [snorql-mongo](https://dhimasyulian.github.io/snorql/integrations/mongo) |
+| --- | --- | --- | --- |
+| Module | `snorql/sql` (in the core) | `github.com/DhimasYulian/snorql-gorm` | `github.com/DhimasYulian/snorql-mongo` |
+| Targets | PostgreSQL, MySQL, SQLite via `database/sql` | GORM `db.Scopes` | MongoDB driver v2 |
+| Filters | yes | yes | yes |
+| Sort, fields, pagination | yes | yes | yes |
+| Group and aggregate | yes | yes | yes, via `Pipeline` |
+| Populate | no (`IgnorePopulate` and load yourself) | yes, `Preload` | yes, `$lookup` |
+| Filter or sort through a relation | no | no, filter inside `populate` | no |
+| Fails on anything it cannot translate | yes | yes | yes |
+
+## Which one?
+
+- **Plain `database/sql`, pgx or sqlx:** the SQL builder. Zero extra dependencies.
+- **GORM models and associations:** snorql-gorm.
+- **MongoDB:** snorql-mongo.
+- **Anything else** (Elasticsearch, a query builder such as squirrel or Bun, an internal service): [write your own adapter](https://dhimasyulian.github.io/snorql/integrations/custom). It is a short type switch over the filter tree.
+
+## Behaviour all adapters share
+
+- **Fail closed.** A filter, sort or populate that cannot be translated safely is an error, never silently dropped. A query that quietly returns wider results than the client asked for is worse than an error.
+- **Re-validation.** Adapters re-check fields and operators against the schema, so a `Query` you built by hand, bypassing `snorql.Parse`, still cannot reach an undeclared column.
+- **Typed values.** Values come from `Condition.Values`, already coerced to `int64`, `float64`, `bool`, `time.Time` or `string`.
+- **Exact pages.** They apply `limit` and `start` as given. There is no hidden extra row.
+
+## Version pairing
+
+Adapters depend on a released version of the core. Upgrade the core first, then each adapter, and run `go mod tidy`.
+
+---
+
+<!-- source: site/integrations/sql.md -->
+
+# SQL builder
+
+`github.com/DhimasYulian/snorql/sql` converts a validated `*snorql.Query` into SQL text and bound arguments for PostgreSQL, MySQL or SQLite. It imports only the standard library and Snorql.
+
+```go
+import hsql "github.com/DhimasYulian/snorql/sql"
+
+b := hsql.Builder{Dialect: hsql.Postgres, Table: "public.articles"}
+
+stmt, err := b.Select(schema, q)   // SELECT ... WHERE ... ORDER BY ... LIMIT ...
+rows, err := db.QueryContext(ctx, stmt.SQL, stmt.Args...)
+
+total, err := b.Count(schema, q)   // exact COUNT(*) of the filtered set
+parts, err := b.Parts(schema, q)   // individual clauses, to compose your own statement
+```
+
+## Builder fields
+
+| Field | Meaning |
+| --- | --- |
+| `Dialect` | `hsql.Postgres`, `hsql.MySQL` or `hsql.SQLite`. Required. |
+| `Table` | Table name, optionally schema-qualified. Required for `Select` and `Count`. |
+| `Column` | Maps a Snorql field name to a column. Default `hsql.SnakeCase` (`publishedAt` becomes `published_at`). |
+| `IgnorePopulate` | Skip populate instead of returning `ErrUnsupported`. |
+
+## What each dialect produces
+
+| | PostgreSQL | MySQL | SQLite |
+| --- | --- | --- | --- |
+| Placeholders | `$1, $2` | `?` | `?` |
+| Identifiers | `"name"` | `` `name` `` | `"name"` |
+| `$containsi`, `$startsWithi`, `$endsWithi` | `ILIKE` | `LOWER(c) LIKE LOWER(?)` | `LOWER(c) LIKE LOWER(?)` |
+
+`LIKE` patterns use `ESCAPE '!'`, with `%`, `_` and `!` escaped by `snorql.EscapeLikeWith`. That works in all three dialects; a backslash escape does not (MySQL reads `'\'` as an unterminated string).
+
+## Example
+
+**Query string**
+
+```qs
+GET /articles
+  ?filters[title][$containsi]=go
+  &filters[$or][0][status][$eq]=draft
+  &filters[$or][1][views][$gte]=500
+  &sort[0]=views:desc
+  &pagination[start]=20
+  &pagination[limit]=10
+```
+
+**SQL**
+
+```sql
+SELECT * FROM "articles" WHERE (("status" = $1 OR "views" >= $2) AND "title" ILIKE $3 ESCAPE '!') ORDER BY "views" DESC LIMIT 10 OFFSET 20
+
+-- args: ["draft",500,"%go%"]
+```
+
+## Guarantees
+
+- Values are **bound**, never concatenated.
+- Table, column and alias names are **quoted**, with embedded quotes doubled.
+- Every field is **re-checked against the schema** (filterable with that operator, selectable, sortable, groupable, aggregatable).
+- Raw values of hand-built conditions are coerced with the schema's field type.
+
+## Counting
+
+`Count` returns an exact `COUNT(*)` for the filtered set, ignoring pagination. Use it only when a client really needs a total:
+
+```go
+total, err := b.Count(schema, q)
+```
+
+## Composing your own statement
+
+`Parts` hands back the clauses separately, so you can add a join, a tenant filter or a hint:
+
+```go
+parts, err := b.Parts(schema, q)
+// parts.Columns, parts.Where (+ parts.Args), parts.GroupBy, parts.OrderBy, parts.Limit, parts.Offset
+// assemble: SELECT <columns> FROM articles a JOIN ... WHERE <parts.Where> AND a.tenant_id = $n ...
+```
+
+## Semantics to know
+
+- `$ne` and `$notIn` follow SQL `NULL` semantics: rows where the column is `NULL` do not match. Combine with `$null` if you need them.
+- `$contains`, `$startsWith` and `$endsWith` are case-sensitive on PostgreSQL. MySQL and SQLite follow the column collation.
+- Grouped queries select the `groupBy` columns plus the aggregates. Core validation guarantees selected fields and sort keys are group columns.
+- The statement uses exactly `LIMIT limit`.
+
+## Not supported
+
+These return `ErrUnsupported`:
+
+- **Filtering or sorting through a relation** (`filters[author][name]...`) needs a `JOIN`. Use `Parts` with your own join, or an ORM adapter.
+- **Populate.** One statement cannot express it. Set `IgnorePopulate` and load relations yourself:
+
+```go
+for _, p := range snorql.ResolvePopulates(schema, q) {
+    rel, _ := schema.Relation(p.Relation)
+    sub := snorql.PopulateQuery(p)
+    stmt, err := hsql.Builder{Dialect: d, Table: "authors"}.Select(rel.Target, sub)
+    // add your own "WHERE author_id IN (...)" via Parts if needed
+}
+```
+
+## Errors
+
+`ErrInvalid` (the query does not match the schema), `ErrUnsupported`, and `ErrConfig` (a bad `Builder`). Test them with `errors.Is`.
+
+---
+
+<!-- source: site/integrations/gorm.md -->
+
+# GORM
+
+[snorql-gorm](https://github.com/DhimasYulian/snorql-gorm) turns a validated Snorql query into GORM clauses with `db.Scopes`.
+
+```bash
+go get github.com/DhimasYulian/snorql-gorm
+```
+
+```go
+import (
+    "github.com/DhimasYulian/snorql"
+    snorqlgorm "github.com/DhimasYulian/snorql-gorm"
+)
+
+q, err := snorql.ParseRequest(r, schema)
+if err != nil { /* 400 or 422 */ }
+
+var articles []Article
+err = db.Model(&Article{}).
+    Scopes(snorqlgorm.Scopes(schema, q)).
+    Find(&articles).Error
+
+```
+
+## What it applies
+
+| Snorql | GORM |
+| --- | --- |
+| `fields`, `groupBy`, `agg` | `SELECT` with dialect-quoted columns; `COUNT/SUM/AVG(...) AS "alias"` |
+| `filters` | `WHERE` tree: typed values, `ESCAPE '!'` LIKE, correct `AND`/`OR`/`NOT` grouping |
+| `sort` | `ORDER BY` |
+| `groupBy` | `GROUP BY` |
+| `pagination` | `LIMIT` and `OFFSET` |
+| `populate`, `populate=*` | `Preload`, with per-relation fields, sort, filters and max depth |
+
+## Behaviour to know
+
+- **Fail closed.** Anything that cannot be translated safely (a filter or sort through a relation path, an undeclared field, an unknown relation, an invalid alias) is recorded with `db.AddError` and shows up on `db.Error`. Nothing is dropped silently.
+- **Relation filters.** Filtering by a related table's column (`filters[author][name]`) needs a join and is not supported. Filter inside `populate[author][filters]` instead.
+- **Relation names.** The Snorql relation `author` maps to the GORM field `Author`. Use `snorqlgorm.WithRelationName` if your field names differ.
+- **NULL semantics.** `$ne` and `$notIn` follow SQL: rows with `NULL` do not match.
+- **`$containsi`, `$startsWithi` and `$endsWithi`** are `LOWER(col) LIKE LOWER(?)` and cannot use a plain index.
+- **Nested populate with `fields`** automatically keeps the key columns GORM needs to attach rows.
+
+## Testing
+
+```bash
+go test ./...                    # SQLite, in memory
+go test -tags postgres ./...     # needs PostgreSQL; SNORQL_TEST_PG_DSN overrides the default DSN
+```
+
+---
+
+<!-- source: site/integrations/mongo.md -->
+
+# MongoDB
+
+[snorql-mongo](https://github.com/DhimasYulian/snorql-mongo) turns a validated Snorql query into a filter, find options or an aggregation pipeline, using the official Go driver **v2**.
+
+```bash
+go get github.com/DhimasYulian/snorql-mongo
+```
+
+## Find
+
+```go
+import (
+    "github.com/DhimasYulian/snorql"
+    snorqlmongo "github.com/DhimasYulian/snorql-mongo"
+)
+
+q, err := snorql.ParseRequest(r, schema)
+
+filter, err := snorqlmongo.Filter(schema, q)
+opts, err := snorqlmongo.FindOptions(schema, q) // never nil
+cur, err := coll.Find(ctx, filter, opts)
+
+var docs []bson.M
+err = cur.All(ctx, &docs)
+```
+
+`FindOptions` covers fields, sort, skip and limit. Queries that group, aggregate or populate return `snorqlmongo.ErrUnsupported`; use a pipeline.
+
+## Aggregate
+
+```go
+pipe, err := snorqlmongo.Pipeline(schema, q)
+cur, err := coll.Aggregate(ctx, pipe)
+```
+
+Stage order: `$match`, `$group`, `$sort`, `$skip`, `$limit`, `$lookup`, `$project`.
+
+- Grouping happens **before** pagination, so limit and skip page over groups.
+- Grouped results carry the key in `_id`: `{_id: v}` for one `groupBy` field, `{_id: {a: v, b: w}}` for several.
+- `$lookup` runs after `$limit`, so only returned rows are joined. Its results are always arrays, including for to-one relations.
+- `populate=*` expands to every relation not declared `snorql.Hidden()`.
+
+## Counting with a facet
+
+`snorqlmongo.PipelineFacet` returns one `$facet` stage producing `{results: [...], totalCount: [{totalCount: n}]}`, with an exact count (groups for grouped queries). The facet output is a single BSON document and is subject to the 16 MiB limit.
+
+## Naming and values
+
+Customise collection names, local and foreign fields, field names and value conversion with a `Translator`:
+
+```go
+tr := snorqlmongo.Translator{
+    CollectionName: func(rel string) string { return rel + "s" },   // default
+    LocalField:     func(rel string) string { return rel + "_id" }, // default
+    ForeignField:   "_id",                                          // default
+    FieldName: func(f string) string {
+        if f == "id" {
+            return "_id"
+        }
+        return f
+    },
+    Value: func(field string, v any) (any, error) {
+        if field == "id" {
+            return bson.ObjectIDFromHex(v.(string))
+        }
+        return v, nil
+    },
+}
+filter, err := tr.Filter(schema, q)
+```
+
+## Behaviour to know
+
+- **Fail closed.** A filter or sort through a relation path, an undeclared field, an invalid alias or an unknown function is an error.
+- **Re-validation.** Fields and operators are re-checked against the schema.
+- **Semantics differ from SQL.** `$ne` and `$notIn` also match documents where the field is missing, and `$null` matches both `null` and missing.
+- **Pattern operators** use `$regex` with the user's text quoted, so it matches literally. They cannot use a plain index.
+- **`$lookup` with a `pipeline`** needs MongoDB 5.0 or newer.
+
+## Testing
+
+```bash
+go test ./...                  # unit tests, no server needed
+go test -tags mongo ./...      # integration tests; SNORQL_TEST_MONGODB_URI overrides mongodb://localhost:27017
+```
+
+---
+
+<!-- source: site/integrations/custom.md -->
+
+# Write your own adapter
+
+Elasticsearch, a query builder, a remote service: if Snorql has no adapter for it, you need one short function. The repository's `_example` directory is the official porting contract.
+
+## The walker
+
+A filter is a tree of four node types. Walk it with a type switch:
+
+```go
+func walk(f snorql.Filter) (string, error) {
+    switch n := f.(type) {
+    case snorql.Condition:
+        return condition(n)
+    case snorql.And:
+        return join(n.Filters, " AND ")
+    case snorql.Or:
+        return join(n.Filters, " OR ")
+    case snorql.Not:
+        inner, err := walk(n.Filter)
+        return "NOT (" + inner + ")", err
+    case nil:
+        return "", nil
+    default:
+        return "", fmt.Errorf("unknown filter node %T", f) // fail closed
+    }
+}
+```
+
+## Translating a condition
+
+```go
+func condition(c snorql.Condition) (string, error) {
+    field := strings.Join(c.Path, ".")
+
+    // $null and $notNull carry no values.
+    if snorql.IsNullOperator(c.Operator)    { return field + " IS NULL", nil }
+    if snorql.IsNotNullOperator(c.Operator) { return field + " IS NOT NULL", nil }
+
+    switch c.Operator {
+    case snorql.OpEq:       return field + " = " + bind(valueAt(c, 0)), nil
+    case snorql.OpGt:       return field + " > " + bind(valueAt(c, 0)), nil
+    case snorql.OpBetween:  return field + " BETWEEN " + bind(valueAt(c, 0)) + " AND " + bind(valueAt(c, 1)), nil
+    case snorql.OpContains: return field + " LIKE " + bind("%"+snorql.EscapeLike(c.Value[0])+"%"), nil
+    // ... $ne $gte $lt $lte $in $notIn $containsi $startsWith $endsWith
+    default:
+        return "", fmt.Errorf("unsupported operator %s", c.Operator)
+    }
+}
+
+// valueAt prefers the type-coerced values snorql.Parse already produced.
+func valueAt(c snorql.Condition, i int) any {
+    if i < len(c.Values) {
+        return c.Values[i]
+    }
+    if v, err := snorql.Coerce(c.FieldType, c.Value[i]); err == nil {
+        return v
+    }
+    return ""
+}
+```
+
+## Checklist
+
+1. **Fail closed.** Return an error for any node, operator or path you cannot translate. Never skip it.
+2. **Bind values.** Use `Condition.Values` (typed). For hand-built queries fall back to `snorql.Coerce(c.FieldType, raw)`.
+3. **Escape patterns.** Wrap user text with `snorql.EscapeLike`, or `snorql.EscapeLikeWith(s, '!')` to avoid backslash-in-`ESCAPE` differences between dialects.
+4. **Quote identifiers.** Field names are schema-validated, but still quote them in your target language.
+5. **Re-check the schema** if you accept hand-built queries: use `schema.Filterable(name)` and `FieldDef.Allows(op)`.
+6. **Handle the rest separately.** `Sort`, `Fields`, `GroupBy`, `Aggregations` (the `agg` parameter) and `Pagination` are plain field and value mappings. Use `Pagination.Limit` and `Pagination.Start` directly.
+7. **Populate.** `snorql.ResolvePopulates(schema, q)` expands the wildcard and skips hidden relations; `snorql.PopulateQuery(p)` gives a relation's own fields, filters and sorts as a standalone query.
+8. **Validate aliases** with `snorql.ValidAlias` before using an aggregation alias as a column name.
+
+Run the reference implementation:
+
+```bash
+go run ./_example
+```
+
+---
+
+<!-- source: site/reference/operators.md -->
+
+# Operators
+
+The complete operator set. Each operator must be declared per field in your schema, and must make sense for the field's type.
+
+## Comparison and matching
+
+| Operator | Go constant | Description | Value | Types | PostgreSQL | MongoDB |
+| --- | --- | --- | --- | --- | --- | --- |
+| `$eq` | `OpEq` | Equal | one | all | `c = $1` | `{c: v}` |
+| `$ne` | `OpNe` | Not equal | one | all | `c <> $1` | `{c: {$ne: v}}` |
+| `$gt` | `OpGt` | Greater than | one | string, int, number, date | `c > $1` | `$gt` |
+| `$gte` | `OpGte` | Greater than or equal | one | string, int, number, date | `c >= $1` | `$gte` |
+| `$lt` | `OpLt` | Less than | one | string, int, number, date | `c < $1` | `$lt` |
+| `$lte` | `OpLte` | Less than or equal | one | string, int, number, date | `c <= $1` | `$lte` |
+| `$in` | `OpIn` | In a list | indexed, 1 to 100 | string, int, number, date | `c IN ($1, $2)` | `$in` |
+| `$notIn` | `OpNotIn` | Not in a list | indexed, 1 to 100 | string, int, number, date | `c NOT IN ($1, $2)` | `$nin` |
+| `$between` | `OpBetween` | Inclusive range | indexed, exactly 2 | string, int, number, date | `c BETWEEN $1 AND $2` | `$gte` and `$lte` |
+| `$contains` | `OpContains` | Contains | one | string | `c LIKE $1 ESCAPE '!'` | `$regex` (quoted) |
+| `$containsi` | `OpContainsi` | Contains, case-insensitive | one | string | `c ILIKE $1 ESCAPE '!'` | `$regex` with `i` |
+| `$startsWith` | `OpStartsWith` | Starts with | one | string | `c LIKE $1 ESCAPE '!'` | `$regex` anchored `^` |
+| `$startsWithi` | `OpStartsWithi` | Starts with, case-insensitive | one | string | `c ILIKE $1 ESCAPE '!'` | `$regex` anchored `^` with `i` |
+| `$endsWith` | `OpEndsWith` | Ends with | one | string | `c LIKE $1 ESCAPE '!'` | `$regex` anchored at the end |
+| `$endsWithi` | `OpEndsWithi` | Ends with, case-insensitive | one | string | `c ILIKE $1 ESCAPE '!'` | `$regex` anchored at the end with `i` |
+| `$null` | `OpNull` | Is null | `true` or `false` | all | `c IS NULL` | `null` or missing |
+| `$notNull` | `OpNotNull` | Is not null | `true` or `false` | all | `c IS NOT NULL` | not null |
+
+`$null=false` is normalised to `$notNull`, and `$notNull=false` to `$null`. Booleans support only `$eq`, `$ne`, `$null` and `$notNull`.
+
+## Logical
+
+| Operator | Go type | Takes | Description |
+| --- | --- | --- | --- |
+| `$and` | `snorql.And` | indexed list of filters | All must match. |
+| `$or` | `snorql.Or` | indexed list of filters | At least one must match. |
+| `$not` | `snorql.Not` | one filter | Negates its filter. |
+
+Several fields directly under `filters` are joined with an implicit AND. Logical operators nest up to ten levels deep, and each needs at least one filter.
+
+## Value shapes
+
+| Shape | Query string | JSON body |
+| --- | --- | --- |
+| One value | `filters[views][$gt]=100` | `{"views": {"$gt": 100}}` |
+| List | `filters[id][$in][0]=3&filters[id][$in][1]=6` | `{"id": {"$in": [3, 6]}}` |
+| Range | `filters[views][$between][0]=1&filters[views][$between][1]=9` | `{"views": {"$between": [1, 9]}}` |
+| Null check | `filters[deletedAt][$null]=true` | `{"deletedAt": {"$null": true}}` |
+
+A single value for a list operator (`filters[id][$in]=3`), indexed values for a single-value operator, and nested objects as values are all rejected.
+
+## Semantics that differ by database
+
+- `$ne` and `$notIn` follow SQL `NULL` rules: rows where the column is `NULL` do not match. In MongoDB they also match documents where the field is missing.
+- `$contains`, `$startsWith` and `$endsWith` are case-sensitive on PostgreSQL; MySQL and SQLite follow the column collation.
+- `$containsi`, `$startsWithi` and `$endsWithi` on MySQL and SQLite are `LOWER(c) LIKE LOWER(?)`.
+- Pattern operators cannot use a plain B-tree index.
+
+---
+
+<!-- source: site/reference/errors.md -->
+
+# Errors & status codes
+
+Every rejection is a structured error you can inspect, and `snorql.HTTPStatus` maps it to the right HTTP status.
+
+## Inspecting an error
+
+```go
+q, err := snorql.ParseRequest(r, schema)
+if err != nil {
+    var qerr *snorql.Error
+    if errors.As(err, &qerr) {
+        fmt.Println(qerr.Kind)     // sentinel, e.g. snorql.ErrOperatorNotAllowed
+        fmt.Println(qerr.Path)     // e.g. ["author", "name"]
+        fmt.Println(qerr.Field)    // e.g. "title"
+        fmt.Println(qerr.Operator) // e.g. "$containsi"
+        fmt.Println(qerr.Message)
+    }
+    if errors.Is(err, snorql.ErrUnknownField) {
+        // ...
+    }
+}
+```
+
+`snorql.Error` implements `Unwrap`, so `errors.Is` matches its `Kind`. Parse and build errors stop at the **first** problem. Validation errors are **collected** across filters, fields, sort, populate and pagination, and joined with `errors.Join`.
+
+## Status codes
+
+`snorql.HTTPStatus(method, err)`:
+
+| Error class | `GET` | `QUERY` / `POST` |
+| --- | --- | --- |
+| Syntax, limits, unknown parameter, malformed body | `400` | `400` |
+| Well-formed but fails the schema | `400` | `422` |
+| Body too large (`ErrBodyTooLarge`) | `413` | `413` |
+| Unsupported media type | `415` | `415` |
+| Unsupported method | `405` | `405` |
+| Missing schema, or an error that did not come from Snorql | `500` | `500` |
+
+## Error reference
+
+### Syntax and limits (400)
+
+| Error | Meaning | Example |
+| --- | --- | --- |
+| `ErrEmptyKey`, `ErrEmptySegment` | A key or a bracket segment is empty. | `filters[][$eq]=1` |
+| `ErrInvalidSyntax`, `ErrUnexpectedCharacter` | Unbalanced or misplaced brackets. | `filters[title=go` |
+| `ErrLimitExceeded` | A parameter, key, value, depth or list limit was exceeded. | 101 values in `$in` |
+| `ErrUnknownParameter` | Unknown top-level parameter (strict mode and bodies). | `filter[title]=x` |
+| `ErrInvalidBody` | Malformed or missing body or `Content-Type`; duplicate keys; `null`. | |
+| `ErrInvalidFilters` | Malformed filter tree. | `$in` without indices, `$between` without two values |
+| `ErrInvalidFields` | Malformed `fields`. | duplicate index |
+| `ErrInvalidSort` | Malformed `sort`. | direction `up` |
+| `ErrInvalidGroupBy` | Malformed `groupBy`. | |
+
+### Schema validation (400, or 422 for QUERY and POST)
+
+| Error | Meaning | Example |
+| --- | --- | --- |
+| `ErrUnknownField` | Field not declared for that capability, or unknown relation. | `filters[password][$eq]=x` |
+| `ErrOperatorNotAllowed` | Operator not declared on the field. | `$gt` on a string-only field |
+| `ErrInvalidValue` | Value does not match the field type. | `filters[views][$gt]=lots` |
+| `ErrInvalidPath` | Empty or malformed field path. | |
+| `ErrNestingTooDeep` | `$and`/`$or`/`$not` nesting, path length or populate depth exceeded. | |
+| `ErrUnknownFilterNode` | A filter node of an unknown kind (hand-built queries). | |
+| `ErrUnknownGroupBy` | `groupBy` field is not `Groupable`. | `groupBy[0]=title` |
+| `ErrInvalidPopulate` | Unknown relation, mixed syntaxes, bad wildcard. | |
+| `ErrInvalidPagination` | `limit` or `start` out of range or not a number. | `pagination[limit]=0` |
+| `ErrInvalidAggregation` | Bad function, alias or field; grouping rules broken. | `agg[x y][func]=count` |
+
+### Request errors
+
+| Error | Status | Meaning |
+| --- | --- | --- |
+| `ErrUnsupportedMethod` | `405` | `ParseRequest` handles `GET`, `HEAD`, `QUERY` and `POST`. |
+| `ErrUnsupportedMediaType` | `415` | Body type other than JSON or form. |
+| `ErrBodyTooLarge` | `413` | Body over `Limits.MaxBodyBytes`. |
+| `ErrMissingSchema` | `500` | You passed a `nil` schema. |
+
+## Known rough edge
+
+A field node can hold only one operator. A request that puts two operators on one field (`filters[views][$gt]=1&filters[views][$lt]=9`) is rejected with a plain error that is not a `*snorql.Error`, so `HTTPStatus` currently reports it as `500`. If you want it to be a `400`, check for it in your handler, or write the range with `$between` or `$and` ([Filters](https://dhimasyulian.github.io/snorql/query/filters#several-conditions-on-one-field)).
+
+## Returning errors to clients
+
+Snorql messages name the offending field and operator, which is helpful to API consumers, and they never include your schema's internals beyond the names a client sent. A typical JSON error response:
+
+*400 Bad Request*
+
+```json
+{
+  "error": "snorql: unknown field: \"password\" is not filterable",
+  "status": 400
+}
+```
+
+---
+
+<!-- source: site/reference/security.md -->
+
+# Security & limits
+
+Snorql is designed to sit directly behind untrusted input. These are the guarantees it makes, the limits it enforces, and the things it deliberately leaves to you.
+
+## Guarantees
+
+| Threat | Defence |
+| --- | --- |
+| Reading or filtering by an unintended column | **Allow-list schema.** Only declared fields, operators, relations and aggregations are reachable. |
+| SQL injection through values | Values are **bound** as arguments, never concatenated, and coerced to the declared type. |
+| SQL injection through identifiers | Column and alias names are quoted, validated against the schema, and aliases must match `[A-Za-z_][A-Za-z0-9_]{0,62}`. |
+| `LIKE` wildcard abuse | `%`, `_` and the escape character in user text are escaped, so text matches literally. |
+| Wrong operator for a type | Checked **when the schema is built** (pattern operators are string-only). |
+| Precision loss | `TypeInt` keeps full 64-bit precision. `TypeNumber` rejects `NaN` and `Inf`. |
+| Oversized or adversarial input | Resource limits on every parse (below). |
+| Unbounded result sets | A request without `limit` gets the schema's `DefaultLimit`. `limit` must be `1..MaxLimit`; `start` is capped by `MaxStart`. |
+| Silent misreads | Duplicate scalars, negative or repeated indices and mixed scalar and indexed values are errors, not "last one wins". |
+| Typos | `snorql.Strict()` rejects unknown top-level parameters. Bodies are always strict. |
+| Schema tampering at runtime | A built `Schema` is immutable, and its getters return copies. |
+| Adapters dropping what they cannot translate | Adapters **fail closed** and re-validate fields and operators. |
+
+## Resource limits
+
+Applied to every parse, before schema validation. Override with `snorql.WithLimits`; zero fields keep the default.
+
+| Limit | Field | Default |
+| --- | --- | --- |
+| Parameters per request | `MaxParams` | 512 |
+| Key length | `MaxKeyLength` | 512 bytes |
+| Value length | `MaxValueLength` | 1 KiB |
+| Path segments per key | `MaxPathDepth` | 32 |
+| Values per `$in` / `$notIn` | `MaxListValues` | 100 |
+| Body size (`QUERY` and `POST`) | `MaxBodyBytes` | 256 KiB |
+
+```go
+q, err := snorql.ParseRequest(r, schema, snorql.WithLimits(snorql.Limits{
+    MaxParams:    64,
+    MaxBodyBytes: 32 << 10,
+}))
+```
+
+Further fixed caps: logical nesting of `$and`/`$or`/`$not` is 10 levels, and a field path through relations is at most 10 hops.
+
+## Authorization is yours
+
+Snorql answers "is this query shaped acceptably?". It does **not** answer "may this user see these rows?". Apply row-level rules yourself, next to the Snorql query, so a client can never widen them:
+
+```go
+stmt, _ := b.Select(schema, q)
+// wrong: trusting a client-supplied filter such as filters[tenantId][$eq]=...
+// right: parts := b.Parts(...) and add  AND tenant_id = $n  from the session
+```
+
+Do not make tenant or ownership columns `Filterable` unless clients are meant to choose them.
+
+## Recommendations
+
+1. **Use `snorql.Strict()`** for query strings, unless the same string carries unrelated parameters.
+2. **Keep schemas small.** Every `Filterable`, `Selectable` and relation is attack surface and a performance promise.
+3. **Never make secrets `Selectable`.** Also apply a projection yourself when `fields` is absent.
+4. **Rate-limit and time-out** your endpoints. `$containsi` over a large table is expensive whatever the validation says.
+5. **Index what you expose.** Offer pattern operators only where a scan is acceptable.
+6. **Keep `MaxLimit` modest** and consider keyset pagination for deep paging.
+7. **Log the error `Kind`**, not just the message, to spot probing (a burst of `ErrUnknownField` is worth noticing).
+
+## Testing
+
+The parsers are fuzz-tested, and the repository has mutation-style regression tests for each past vulnerability (alias injection, key overwrite, silent filter drops, unbounded limits). Run the fuzzers locally:
+
+```bash
+make fuzz
+```
+
+---
+
+<!-- source: site/reference/api.md -->
+
+# Go API
+
+A guide to the exported API of `github.com/DhimasYulian/snorql`. Full signatures live on [pkg.go.dev](https://pkg.go.dev/github.com/DhimasYulian/snorql).
+
+## Parsing
+
+| Function | Description |
+| --- | --- |
+| `Parse(values url.Values, schema *Schema, opts ...Option) (*Query, error)` | Parse, build and validate query values. |
+| `ParseRequest(r *http.Request, schema *Schema, opts ...Option) (*Query, error)` | `GET`/`HEAD` read the URL; `QUERY`/`POST` read the body. |
+| `ParseBody(contentType string, body io.Reader, schema *Schema, opts ...Option) (*Query, error)` | Parse a body you already have. |
+| `HTTPStatus(method string, err error) int` | Suggested status code for an error. |
+
+| Option | Description |
+| --- | --- |
+| `Strict()` | Reject unknown top-level parameters. |
+| `WithLimits(Limits)` | Override resource limits. See [Security & limits](https://dhimasyulian.github.io/snorql/reference/security#resource-limits). |
+
+`DefaultLimits()` returns the default `Limits`. Constants: `MethodQuery`, `MediaTypeJSON`, `MediaTypeForm`, `AcceptQuery`.
+
+## Schema
+
+| | |
+| --- | --- |
+| `NewSchema(name) *SchemaBuilder` | Start a schema. |
+| `SchemaBuilder` | `Filterable`, `Sortable`, `Selectable`, `Groupable`, `Aggregatable`, `Relation`, `MaxLimit`, `DefaultLimit`, `MaxStart`, `Build`. See [Defining a schema](https://dhimasyulian.github.io/snorql/guide/schema). |
+| `Hidden() RelationOption` | Keep a relation out of `populate=*`. |
+
+A built `*Schema` is immutable and exposes read-only accessors:
+
+| Method | Returns |
+| --- | --- |
+| `Name()` | The resource name. |
+| `Filterable(name)` | `(FieldDef, bool)`. |
+| `FilterableFields()`, `SortableFields()`, `SelectableFields()` | Sorted field names. |
+| `Sortable(name)`, `Selectable(name)`, `Groupable(name)`, `Aggregatable(name)` | `bool`. |
+| `Relation(name)` | `(RelationDef, bool)`. |
+| `Relations()`, `RelationNames()` | A copy of the relations, or sorted names. |
+| `MaxLimit()`, `DefaultLimit()`, `MaxStart()` | The paging limits. |
+
+`FieldDef` has `Name`, `Type`, `Allows(op)` and `Operators()`. `RelationDef` has `Name`, `Target`, `MaxDepth` and `HiddenFromWildcard`.
+
+Constants: `DefaultMaxLimit` (100), `AbsoluteMaxLimit` (1000), `DefaultMaxStart` (1,000,000). Field types: `TypeString`, `TypeInt`, `TypeNumber`, `TypeBool`, `TypeDate`.
+
+## The query
+
+```go
+type Query struct {
+    Filters      Filter        // nil when no filters
+    Fields       []Field
+    Sort         []Sort
+    GroupBy      []Field
+    Aggregations []Aggregation
+    Pagination   Pagination
+    Populates    []Populate
+    PopulateAll  bool          // populate=* was requested
+}
+```
+
+| Type | Fields |
+| --- | --- |
+| `Filter` | Interface, implemented by `Condition`, `And`, `Or`, `Not`. |
+| `Condition` | `Path`, `Operator`, `Value` (raw strings), `FieldType`, `Values` (coerced; `nil` for `$null` and `$notNull`). |
+| `And`, `Or` | `Filters []Filter`. |
+| `Not` | `Filter Filter`. |
+| `Sort` | `Path`, `Direction` (`SortAsc` or `SortDesc`). |
+| `Pagination` | `Start *int`, `Limit *int`. |
+| `Populate` | `Relation`, `Fields`, `Filters`, `Sorts`, `Populates`. |
+| `Aggregation` | The `agg` parameter. `Alias`, `Func` (`count`, `sum`, `avg`), `Field` (`*` for `count`). |
+
+After `Parse`, `Pagination.Limit` is always set (the schema default when the request had none).
+
+## Helpers for adapters and handlers
+
+| Function | Description |
+| --- | --- |
+| `ResolvePopulates(schema, q)` | The populate directives to apply, expanding `populate=*` and skipping hidden relations. |
+| `PopulateQuery(p)` | A populate's own fields, filters and sorts as a standalone `*Query`. |
+| `EscapeLike(s)` | Escape `\`, `%`, `_` for a `LIKE` pattern. |
+| `EscapeLikeWith(s, esc)` | The same with a custom escape byte (use with `ESCAPE '<esc>'`). |
+| `IsNullOperator(op)`, `IsNotNullOperator(op)` | Detect the value-less operators. |
+| `ValidAlias(s)` | Is `s` a safe aggregation alias. |
+| `Coerce(type, raw)` | Convert raw text to the field type's Go value. |
+
+## Errors
+
+`Error` (alias of the structured error) with `Kind`, `Path`, `Field`, `Operator`, `Message`. Sentinels are listed in [Errors & status codes](https://dhimasyulian.github.io/snorql/reference/errors).
+
+## SQL builder
+
+`github.com/DhimasYulian/snorql/sql`: `Builder{Dialect, Table, Column, IgnorePopulate}` with `Select`, `Count` and `Parts`; dialects `Postgres`, `MySQL`, `SQLite`; `SnakeCase`; errors `ErrInvalid`, `ErrUnsupported`, `ErrConfig`. See [SQL builder](https://dhimasyulian.github.io/snorql/integrations/sql).

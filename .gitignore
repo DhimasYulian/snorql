@@ -1,0 +1,30 @@
+# Binaries
+*.exe
+*.dll
+*.so
+*.dylib
+/coverage
+/coverage.*
+/snorql
+/snorql.exe
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+.agents/
+# Docs site build outputs
+site/node_modules/
+site/.vitepress/dist/
+site/.vitepress/cache/
+site/public/snorql.wasm
+site/public/wasm_exec.js

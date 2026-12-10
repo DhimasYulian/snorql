@@ -1,0 +1,75 @@
+# Snorql
+
+> Snorql is a Go library (`github.com/DhimasYulian/snorql`, Go 1.26+) that turns untrusted URL query strings and JSON request bodies into a validated, typed `*snorql.Query`. A `Schema` you declare is an allow-list: only the fields, operators, relations, sort keys, aggregations and page sizes it names are reachable. Adapters then turn the query into SQL, GORM scopes or MongoDB filters and pipelines.
+
+Snorql validates the shape of a query. It does not do authorization: row-level rules (tenant, owner) must be added by the application next to the Snorql query.
+
+## Pipeline
+
+`url.Values` or JSON body -> `snorql.Parse` / `snorql.ParseRequest` -> validated `*snorql.Query` -> adapter (`snorql/sql`, `snorql-gorm`, `snorql-mongo`, or your own) -> database.
+
+## Rules to get right when writing code with Snorql
+
+- Module paths: core `github.com/DhimasYulian/snorql`; SQL builder `github.com/DhimasYulian/snorql/sql` (same module, import as `hsql`); GORM adapter `github.com/DhimasYulian/snorql-gorm` (package `snorqlgorm`); Mongo adapter `github.com/DhimasYulian/snorql-mongo` (package `snorqlmongo`, mongo-driver v2).
+- Build the `Schema` once at startup and share it. It is immutable and safe for concurrent use. `Build()` returns every builder mistake joined; check its error.
+- Each capability is declared separately: `Filterable` (with a type and operators), `Sortable`, `Selectable`, `Groupable`, `Aggregatable`. Filterable does not imply sortable or selectable.
+- Field types: `TypeString`, `TypeInt` (int64, use for ids and counters), `TypeNumber` (float64), `TypeBool`, `TypeDate` (RFC 3339). Pattern operators (`$contains`, `$containsi`, `$startsWith(i)`, `$endsWith(i)`) are string-only; booleans allow only `$eq $ne $null $notNull`. Violations fail at `Build()` with `ErrOperatorTypeMismatch`.
+- Query syntax is bracket (LHS) notation: `filters[title][$containsi]=go`, `sort[0]=createdAt:desc`, `fields[0]=title`, `pagination[limit]=25`, `populate[author][fields][0]=name`, `groupBy[0]=status`, `agg[total][func]=count`.
+- The aggregation parameter is `agg`. Functions: `count`, `sum`, `avg`. `Query.Aggregations` is the Go field name.
+- `$in`, `$notIn` and `$between` need indexed values: `filters[id][$in][0]=3&filters[id][$in][1]=6`. `filters[id][$in]=1,2` is rejected. `$between` takes exactly two values.
+- `$null=false` means NOT NULL and `$notNull=false` means NULL.
+- Combinators: `filters[$and][0]...`, `filters[$or][0]...`, `filters[$not]...`; up to 10 levels deep.
+- Pagination is always bounded: when `limit` is omitted the schema's `DefaultLimit` (default `MaxLimit`, default 100, hard cap 1000) applies. `pagination[limit]` must be 1..MaxLimit. `pagination[start]` is capped by `MaxStart` (default 1,000,000). Adapters fetch exactly `limit` rows.
+- Use `snorql.Strict()` with `ParseRequest`/`Parse` so a typo such as `filter[title]` is an error instead of being ignored. Request bodies are always strict.
+- `snorql.ParseRequest` reads the URL for GET/HEAD and the body for QUERY/POST (JSON or `application/x-www-form-urlencoded`). Map errors to HTTP status with `snorql.HTTPStatus(r.Method, err)`; set `Accept-Query: snorql.AcceptQuery` on responses.
+- Errors: `errors.As(err, &*snorql.Error)` gives `Kind`, `Path`, `Field`, `Operator`, `Message`; `errors.Is(err, snorql.ErrUnknownField)` etc. work. Parse/build errors stop at the first problem; validation errors are collected with `errors.Join`.
+- Relations: `Relation(name, targetSchema, maxDepth, opts...)`; each relation is validated against its own schema. `snorql.Hidden()` keeps a relation out of `populate=*`. If a nested populate fails with `ErrNestingTooDeep`, raise the maxDepth of the inner relation.
+- SQL builder: `hsql.Builder{Dialect: hsql.Postgres, Table: "articles"}`; `Select`, `Count`, `Parts`. Values are bound, identifiers quoted. No populate support: set `IgnorePopulate` and load relations yourself. Column names default to `hsql.SnakeCase` of the field name.
+- GORM: `db.Model(&T{}).Scopes(snorqlgorm.Scopes(schema, q)).Find(&rows)`. Filtering or sorting through a relation path is unsupported (filter inside `populate[rel][filters]` instead); failures surface on `db.Error`.
+- Mongo: `snorqlmongo.Filter` + `snorqlmongo.FindOptions` for finds; `snorqlmongo.Pipeline` or `PipelineFacet` for group, aggregate and populate (`$lookup`). `FindOptions` returns `snorqlmongo.ErrUnsupported` for grouped, aggregated or populated queries.
+- Adapters fail closed: anything they cannot translate is an error, never silently dropped.
+- Never make secret columns (password hashes, internal notes) `Selectable`, and do not make tenant or ownership columns `Filterable` unless clients are meant to choose them.
+
+## Documentation
+
+- [Full documentation in one file](https://dhimasyulian.github.io/snorql/llms-full.txt): every page below, flattened to plain Markdown. Prefer this when you can load it.
+- [README](https://raw.githubusercontent.com/DhimasYulian/snorql/master/README.md): overview, install, quick start, operators, security summary.
+- [Agent skill](https://raw.githubusercontent.com/DhimasYulian/snorql/master/skills/snorql/SKILL.md): step-by-step workflow for adding Snorql to an API.
+
+### Guide
+
+- [Introduction](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/guide/introduction.md): what Snorql is for and how the pipeline works.
+- [Getting started](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/guide/getting-started.md): install, schema, parse, errors, run the query.
+- [Defining a schema](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/guide/schema.md): builder methods, field types, operators per type, relations, limits, build errors.
+
+### Query reference
+
+- [Parameters overview](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/query/parameters.md): the seven top-level parameters and bracket syntax.
+- [Filters](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/query/filters.md): every operator with query string, JSON and parsed output.
+- [Sort](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/query/sort.md)
+- [Pagination](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/query/pagination.md)
+- [Fields](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/query/fields.md)
+- [Populate](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/query/populate.md)
+- [Group by and aggregations](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/query/aggregations.md)
+- [HTTP QUERY and JSON bodies](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/query/http-query.md)
+
+### Integrations
+
+- [Choosing an adapter](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/integrations/index.md)
+- [SQL builder](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/integrations/sql.md)
+- [GORM](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/integrations/gorm.md)
+- [MongoDB](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/integrations/mongo.md)
+- [Writing your own adapter](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/integrations/custom.md): the filter-walker porting contract.
+
+### Reference
+
+- [Operators](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/reference/operators.md)
+- [Errors and status codes](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/reference/errors.md)
+- [Security and limits](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/reference/security.md)
+- [Go API](https://raw.githubusercontent.com/DhimasYulian/snorql/master/site/reference/api.md)
+
+## Optional
+
+- [Go package docs](https://pkg.go.dev/github.com/DhimasYulian/snorql)
+- [Interactive playground](https://dhimasyulian.github.io/snorql/playground): the real engine compiled to WebAssembly (needs a browser).
+- [snorql-gorm](https://github.com/DhimasYulian/snorql-gorm) and [snorql-mongo](https://github.com/DhimasYulian/snorql-mongo) repositories.

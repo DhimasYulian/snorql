@@ -1,0 +1,156 @@
+package validate
+
+import (
+	"fmt"
+	"strconv"
+
+	"github.com/DhimasYulian/snorql/internal/coerce"
+	"github.com/DhimasYulian/snorql/internal/query"
+	"github.com/DhimasYulian/snorql/internal/schema"
+)
+
+// maxLogicalDepth caps nested $and/$or/$not depth to prevent stack overflow.
+const maxLogicalDepth = 10
+
+// ValidateFilter validates a filter tree against the schema, checking that all
+// fields are filterable, operators are allowed, and value types match. It
+// returns a copy of the tree whose leaf [query.Condition]s carry their
+// schema-declared FieldType and type-coerced Values.
+func ValidateFilter(f query.Filter, root *schema.Schema) (query.Filter, error) {
+	return validateFilterAt(f, root, 0)
+}
+
+// validateFilterAt recursively validates a filter node at a given depth and
+// returns the node enriched with field types and coerced values.
+func validateFilterAt(f query.Filter, s *schema.Schema, depth int) (query.Filter, error) {
+	if f == nil {
+		return nil, nil
+	}
+
+	if depth > maxLogicalDepth {
+		return nil, query.QueryError(ErrNestingTooDeep, fmt.Sprintf("filter nesting exceeds max depth %d", maxLogicalDepth))
+	}
+
+	switch n := f.(type) {
+	case query.Condition:
+		return validateCondition(n, s)
+
+	case query.And:
+		filters, err := validateFilterList(n.Filters, s, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return query.And{Filters: filters}, nil
+
+	case query.Or:
+		filters, err := validateFilterList(n.Filters, s, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return query.Or{Filters: filters}, nil
+
+	case query.Not:
+		child, err := validateFilterAt(n.Filter, s, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		return query.Not{Filter: child}, nil
+
+	default:
+		return nil, query.QueryError(ErrUnknownFilterNode, fmt.Sprintf("%T", f))
+	}
+}
+
+func validateFilterList(filters []query.Filter, s *schema.Schema, depth int) ([]query.Filter, error) {
+	out := make([]query.Filter, len(filters))
+	for i, f := range filters {
+		enriched, err := validateFilterAt(f, s, depth)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = enriched
+	}
+	return out, nil
+}
+
+// validateCondition validates a single filter condition: field exists, operator
+// is allowed, and value types match the field type. It returns the condition
+// enriched with its schema-declared field type and coerced values.
+func validateCondition(c query.Condition, s *schema.Schema) (query.Condition, error) {
+	target, field, err := ResolvePath(s, c.Path)
+	if err != nil {
+		return query.Condition{}, err
+	}
+
+	def, ok := target.GetFilterable(field)
+	if !ok {
+		return query.Condition{}, query.PathError(ErrUnknownField, c.Path, fmt.Sprintf("%q is not filterable", field))
+	}
+
+	if !def.Operators[c.Operator] {
+		return query.Condition{}, query.OperatorError(
+			ErrOperatorNotAllowed,
+			field,
+			c.Operator,
+			fmt.Sprintf("operator %q is not allowed on field %q", c.Operator, field),
+		)
+	}
+
+	values, err := validateValue(def.Type, c.Operator, c.Value, field)
+	if err != nil {
+		return query.Condition{}, err
+	}
+
+	c.FieldType = def.Type
+	c.Values = values
+
+	// $null / $notNull carry a boolean flag: "$null=false" means NOT NULL and
+	// "$notNull=false" means NULL. Normalize so adapters only ever see the
+	// operator that describes the SQL/BSON to emit.
+	if (c.Operator == query.OpNull || c.Operator == query.OpNotNull) && !nullFlag(c.Value) {
+		if c.Operator == query.OpNull {
+			c.Operator = query.OpNotNull
+		} else {
+			c.Operator = query.OpNull
+		}
+	}
+
+	return c, nil
+}
+
+// nullFlag reports the boolean flag of a $null/$notNull condition. The value
+// was already validated as a bool by validateValue.
+func nullFlag(v query.Value) bool {
+	if len(v) != 1 {
+		return true
+	}
+	b, err := strconv.ParseBool(v[0])
+	return err != nil || b
+}
+
+// validateValue checks that all values in a condition match the expected field
+// type and returns the coerced values. NULL operators treat their value as a
+// bool presence flag, so they carry no coerced data.
+func validateValue(t schema.FieldType, op query.Operator, values query.Value, field string) ([]any, error) {
+	if op == query.OpNull || op == query.OpNotNull {
+		t = schema.TypeBool
+		if len(values) != 1 {
+			return nil, query.FieldError(ErrInvalidValue, field, fmt.Sprintf("field %q: %s requires exactly one boolean value", field, op))
+		}
+	}
+
+	out := make([]any, 0, len(values))
+	for _, v := range values {
+		coerced, err := coerce.Coerce(t, v)
+		if err != nil {
+			return nil, query.FieldError(ErrInvalidValue, field, fmt.Sprintf("field %q: %s", field, err))
+		}
+		out = append(out, coerced)
+	}
+
+	if op == query.OpNull || op == query.OpNotNull {
+		return nil, nil
+	}
+
+	return out, nil
+}

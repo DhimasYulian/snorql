@@ -1,0 +1,19 @@
+{
+  "name": "snorql-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview",
+    "llms": "bun scripts/build-llms.mjs"
+  },
+  "devDependencies": {
+    "@fontsource/inter": "^5.2.0",
+    "@fontsource/jetbrains-mono": "^5.2.0",
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
+    "shiki": "^2.5.0",
+    "vitepress": "^1.6.4",
+    "vue": "^3.5.0"
+  }
+}
