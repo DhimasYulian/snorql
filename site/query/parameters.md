@@ -14,6 +14,10 @@
 
 Any other top-level name is ignored in a plain query string, and rejected with `ErrUnknownParameter` when you pass `snorql.Strict()` or send a request body.
 
+::: tip Build one interactively
+Pick fields, operators and relations from your schema and copy the result as a query string, a JSON body or `qs` code, validated by the real engine, in the [query builder](/query/builder).
+:::
+
 ## Syntax
 
 Snorql reads **bracket (LHS) notation**: the shape of the query is encoded in the key, the value is always a string.

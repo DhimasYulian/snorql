@@ -16,6 +16,7 @@ import JsonTree from './components/JsonTree.vue'
 import Tabs from './components/Tabs.vue'
 import Tab from './components/Tab.vue'
 import Playground from './components/Playground.vue'
+import QueryBuilder from './components/QueryBuilder.vue'
 import HeroDemo from './components/HeroDemo.vue'
 
 export default {
@@ -28,5 +29,6 @@ export default {
     app.component('Tabs', Tabs)
     app.component('Tab', Tab)
     app.component('Playground', Playground)
+    app.component('QueryBuilder', QueryBuilder)
   }
 } satisfies Theme

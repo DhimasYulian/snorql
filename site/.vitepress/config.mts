@@ -57,7 +57,8 @@ export default defineConfig({
     outline: { level: [2, 3], label: 'On this page' },
     nav: [
       { text: 'Guide', link: '/guide/getting-started', activeMatch: '/guide/' },
-      { text: 'Query reference', link: '/query/parameters', activeMatch: '/query/' },
+      { text: 'Query reference', link: '/query/parameters', activeMatch: '/query/(?!builder)' },
+      { text: 'Query builder', link: '/query/builder' },
       { text: 'Integrations', link: '/integrations/', activeMatch: '/integrations/' },
       { text: 'Reference', link: '/reference/operators', activeMatch: '/reference/' },
       { text: 'Playground', link: '/playground' }
@@ -75,6 +76,7 @@ export default defineConfig({
         text: 'Query reference',
         items: [
           { text: 'Parameters overview', link: '/query/parameters' },
+          { text: 'Interactive query builder', link: '/query/builder' },
           { text: 'Filters', link: '/query/filters' },
           { text: 'Sort', link: '/query/sort' },
           { text: 'Pagination', link: '/query/pagination' },

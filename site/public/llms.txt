@@ -72,4 +72,5 @@ Snorql validates the shape of a query. It does not do authorization: row-level r
 
 - [Go package docs](https://pkg.go.dev/github.com/DhimasYulian/snorql)
 - [Interactive playground](https://dhimasyulian.github.io/snorql/playground): the real engine compiled to WebAssembly (needs a browser).
+- [Interactive query builder](https://dhimasyulian.github.io/snorql/query/builder): build a query from a schema with a form and copy it as a query string, JSON body or `qs` code (needs a browser).
 - [snorql-gorm](https://github.com/DhimasYulian/snorql-gorm) and [snorql-mongo](https://github.com/DhimasYulian/snorql-mongo) repositories.

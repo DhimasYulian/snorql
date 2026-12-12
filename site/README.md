@@ -18,8 +18,11 @@ Only Go (for the WebAssembly engine) and [Bun](https://bun.sh) 1.2+ are needed.
 | `.vitepress/snorql-theme.ts` | Syntax-highlighting colors (Shiki theme). |
 | `.vitepress/snorql-qs.ts` | Grammar for the ```` ```qs ```` fences (query strings). |
 | `.vitepress/theme/style.css` | All colors and fonts, as CSS variables at the top. |
-| `.vitepress/theme/components/` | `JsonTree`, `Tabs`/`Tab`, `Playground`, `HeroDemo`. |
+| `.vitepress/theme/components/` | `JsonTree`, `Tabs`/`Tab`, `Playground`, `QueryBuilder`, `HeroDemo`. |
+| `.vitepress/theme/components/qb/` | Query builder internals: `model.ts` (state and query serialisation), the recursive filter/populate editors, the shared engine loader. |
 | `public/` | Static files. `snorql.wasm` and `wasm_exec.js` are build outputs (git-ignored). |
+
+The query builder (`query/builder.md`) emits only shapes the engine accepts: when the filter or populate rules change, update `qb/model.ts` and re-check it against the engine.
 
 ## Writing pages
 
